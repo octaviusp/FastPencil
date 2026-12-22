@@ -107,6 +107,9 @@ impl Run<'_, '_> {
             }
             return Ok((guid.into(), None));
         }
+        if let Some(guid) = self.unwritten(query) {
+            return Ok((guid.into(), None));
+        }
         self.settled()?;
         let outline = Outline::new(self.edit.file);
         let index = &self.edit.file.doc.index;
@@ -125,6 +128,35 @@ impl Run<'_, '_> {
         let pages = self.pages.as_deref().unwrap_or_default();
         let (page, node) = select::find_in(pages, query, self.area).map_err(|error| self.taken_over(query).unwrap_or(error))?;
         Ok((Target::of(self.edit.file, &pages[page], node), Some((page, node))))
+    }
+
+    /// The one layer a name means, counting those this script made that the file does not list yet.
+    /// Writing them first would lay out the page again for every op that says a name.
+    fn unwritten(&self, query: &str) -> Option<u64> {
+        if self.fresh.is_empty() || self.stirred {
+            return None;
+        }
+        let index = &self.edit.file.doc.index;
+        let ranks = select::ranked(&Outline::new(self.edit.file), query);
+        let mut ranks = ranks.map(|records| records.into_iter().map(|record| index.records[record].guid).collect::<Vec<u64>>());
+        let folded = select::fold(query);
+        for (guid, name) in &self.fresh {
+            let path = || {
+                // The document, last of those above, is in no path.
+                let above = self.edit.above(*guid).into_iter().rev().skip(1);
+                above.filter_map(|guid| self.name(&guid.into()).ok()).collect::<Vec<_>>().join("/")
+            };
+            if let Some(rank) = select::rank(query, &folded, name, path) {
+                ranks[rank].push(*guid);
+            }
+        }
+        let mut best = ranks.into_iter().find(|list| !list.is_empty()).unwrap_or_default();
+        best.retain(|&guid| self.within(guid));
+        // What several layers answer to is for the whole file to tell.
+        match best[..] {
+            [guid] => Some(guid),
+            _ => None,
+        }
     }
 
     pub(super) fn layer(&mut self, query: &str) -> Result<Layer> {

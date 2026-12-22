@@ -163,3 +163,38 @@ fn an_area_goes_by_its_id_however_it_was_named() {
         run(&mut file, "set Basket name=Card").unwrap();
     }
 }
+
+/// Names must mean the same whether or not the layers that answer to them are written yet, so each
+/// script is run whole and then one op at a time, which writes after every one.
+#[test]
+fn a_name_means_the_same_before_the_file_is_written() {
+    let scripts = [
+        "new frame A in \"Page 1\" w=300 h=200; new rect B in A; new rect C in A; set B w=20; set C x=9",
+        "new frame A in \"Page 1\"; new frame B in A; new text T in A/B text=Hi; set \"Page 1/A/B/T\" text=Yes; new frame b in A; new rect X in b; new rect Y in B",
+        "new frame Card in \"Page 1\"; new frame Row in Card; set card/row w=40; set Row name=Line; new rect Dot in Line; new frame Row in Card; new rect Dot2 in Row",
+        "new frame Kit in \"Page 1\"; new text Label in Kit text=Go; component Kit; new frame Home in \"Page 1\" x=400; use Kit in Home \"Label\"=Stop; new frame Kit2 in Home; mv Kit2 in Home at=0; new rect Z in Kit2",
+    ];
+    let shape = |file: &FigFile| pages(file).iter().flat_map(|page| (0..page.nodes.len() as u32).map(|n| (page.path(n), page.nodes[n as usize].bounds())).collect::<Vec<_>>()).collect::<Vec<_>>();
+    for script in scripts {
+        let (mut whole, mut steps) = (open_fixture("circle-text"), open_fixture("circle-text"));
+        run(&mut whole, script).unwrap_or_else(|error| panic!("{script}: {error}"));
+        script.split("; ").for_each(|op| drop(run(&mut steps, op).unwrap_or_else(|error| panic!("{op}: {error}"))));
+        assert_eq!(shape(&whole), shape(&steps), "{script}");
+    }
+    // Two that answer to it are still told apart, whichever is written.
+    for script in ["new rect A in \"Page 1\"; new rect A in \"Page 1\"; set A w=9", "new frame A in \"Page 1\"; new frame A in \"Page 1\"; new rect B in A"] {
+        let error = run(&mut open_fixture("circle-text"), script).unwrap_err().to_string();
+        assert!(error.contains("names 2 layers"), "{error}");
+    }
+}
+
+/// An op that says a name does not lay the page out again.
+#[test]
+fn many_layers_by_the_name_of_their_parent_are_written_once() {
+    let mut file = open_fixture("circle-text");
+    let ops: Vec<String> = (0..300).map(|at| format!("new rect Cell in Grid x={at} w=8 h=8")).collect();
+    super::super::ops::WRITES.set(0);
+    run(&mut file, &format!("new frame Grid in \"Page 1\"; {}", ops.join("; "))).unwrap();
+    assert_eq!(pages(&file)[0].nodes.iter().filter(|node| node.name == "Cell").count(), 300);
+    assert_eq!(super::super::ops::WRITES.get(), 0);
+}

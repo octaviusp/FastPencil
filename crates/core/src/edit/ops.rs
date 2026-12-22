@@ -50,6 +50,12 @@ pub struct Edited {
 
 const VERBS: [&str; 8] = ["set", "new", "use", "mv", "dup", "component", "token", "rm"];
 
+#[cfg(test)]
+thread_local! {
+    /// How often a script wrote the file in memory before its end, which lays out what changed.
+    pub(super) static WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Edit(message.into()))
 }
@@ -61,6 +67,11 @@ struct Run<'e, 'f> {
     ids: Vec<u64>,
     /// Names as `@1` that this op has in quotes and a layer goes by: not the first layer made.
     literal: Vec<String>,
+    /// The layers made since the file in memory was last written, which it does not list yet, and
+    /// their names.
+    fresh: Vec<(u64, String)>,
+    /// Whether names or places changed since then in a way other than by making those.
+    stirred: bool,
     /// The file's own names of that kind, read when an op first has one in quotes.
     numerals: Option<Vec<String>>,
     /// Built when a name is not that of a record, and only until the file changes.
@@ -97,6 +108,8 @@ pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Ed
         made: Vec::new(),
         ids: Vec::new(),
         literal: area.map(str::to_owned).into_iter().collect(),
+        fresh: Vec::new(),
+        stirred: false,
         numerals: None,
         pages: None,
         area: None,
@@ -150,6 +163,8 @@ impl Run<'_, '_> {
                 self.literal.push(word.value.clone());
             }
         }
+        let only_adds = matches!(verb, "new" | "use") && plain.first() != Some(&"page");
+        self.stirred |= !only_adds && (verb != "set" || pairs.iter().any(|word| word.key.as_deref() == Some("name")));
         match (verb, &plain[..]) {
             ("set", [node]) => self.set(node, &pairs),
             ("new", ["page", name]) if pairs.is_empty() => self.new_page(name),
@@ -170,6 +185,7 @@ impl Run<'_, '_> {
     fn done(&mut self, verb: &'static str, guid: u64, name: String) {
         if matches!(verb, "new" | "use" | "dup") {
             self.ids.push(guid);
+            self.fresh.push((guid, name.clone()));
         }
         self.made.push(Made { verb, id: guid_string(guid), name, copies: 0 });
     }
@@ -180,8 +196,12 @@ impl Run<'_, '_> {
 
     /// Writes what is pending into the file in memory.
     fn write(&mut self) -> Result<()> {
+        #[cfg(test)]
+        WRITES.set(WRITES.get() + 1);
         self.edit.commit()?;
         self.pages = None;
+        self.fresh.clear();
+        self.stirred = false;
         Ok(())
     }
 

@@ -202,37 +202,47 @@ fn below(page: &Page, from: u32, rest: &str) -> Result<u32> {
     }
 }
 
+/// How well a query names a layer: by its name, by the end of its path, or by either in another
+/// case. Exact comes first, and the path is only asked for when it could decide.
+pub fn rank(query: &str, folded: &str, name: &str, path: impl FnOnce() -> String) -> Option<usize> {
+    if name == query {
+        return Some(0);
+    }
+    // A path can only match a layer whose name it ends with.
+    if !folded.ends_with(&fold(name)) {
+        return None;
+    }
+    let path = path();
+    if query.contains('/') && ends_path(&path, query) {
+        return Some(1);
+    }
+    ends_path(&fold(&path), folded).then_some(2)
+}
+
 /// The records `query` could name, found without building any page: how a command learns which
 /// page to build. Layers that exist only inside instances are not records.
 pub fn records(outline: &Outline, query: &str) -> Vec<RecordId> {
+    ranked(outline, query).into_iter().find(|list| !list.is_empty()).unwrap_or_default()
+}
+
+/// As [`records`], with all that match apart by [`rank`].
+pub fn ranked(outline: &Outline, query: &str) -> [Vec<RecordId>; 3] {
     let index = &outline.file.doc.index;
+    let mut ranks = [Vec::new(), Vec::new(), Vec::new()];
     if let Some(guid) = parse_id(query) {
-        return index.find(guid).into_iter().collect();
+        ranks[0].extend(index.find(guid));
+        return ranks;
     }
-    let mut named = Vec::new();
-    let mut pathed = Vec::new();
-    let mut loose = Vec::new();
     let folded = fold(query);
     for (_, page, page_name) in outline.pages() {
         outline.walk(page, &mut |record, _| {
-            let name = outline.facts(record).name;
-            if name == query {
-                named.push(record);
-                return;
-            }
-            // A path can only match a layer whose name it ends with.
-            if !folded.ends_with(&fold(name)) {
-                return;
-            }
-            let path = format!("{page_name}/{}", outline.path(record));
-            if query.contains('/') && ends_path(&path, query) {
-                pathed.push(record);
-            } else if ends_path(&fold(&path), &folded) {
-                loose.push(record);
+            let path = || format!("{page_name}/{}", outline.path(record));
+            if let Some(rank) = rank(query, &folded, outline.facts(record).name, path) {
+                ranks[rank].push(record);
             }
         });
     }
-    [named, pathed, loose].into_iter().find(|list| !list.is_empty()).unwrap_or_default()
+    ranks
 }
 
 #[cfg(test)]
