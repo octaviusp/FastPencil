@@ -11,17 +11,21 @@ FastPencil is a design tool for agents: they design in `.fig` files from the com
 ```text
 Install FastPencil on this Mac and design with me.
 
-1. Check what it needs: macOS 14 or later on Apple silicon, Rust (`cargo --version`) and the
-   Xcode command line tools (`xcode-select -p`). If one is missing, stop, tell me which one and
-   how to install it (Rust: https://rustup.rs, tools: `xcode-select --install`), and wait for me.
+1. Check what it needs: macOS 14 or later on Apple silicon, Rust
+   (`cargo --version`) and the Xcode command line tools (`xcode-select -p`).
+   If one is missing, stop, tell me which one and how to install it
+   (Rust: https://rustup.rs, tools: `xcode-select --install`), and wait for me.
 2. Run: git clone --depth 1 https://github.com/octaviusp/FastPencil ~/.fastpencil
-   If that folder is already there, run `git pull` in it instead. The skills live in it: keep it.
+   If that folder is already there, run `git pull` in it instead. The skills
+   live in it: keep it.
 3. Run: ~/.fastpencil/scripts/install.sh
-   The first build takes a few minutes. If it fails, show me its message and stop.
+   The first build takes a few minutes. If it fails, show me its message and
+   stop.
 4. Check it: fastpencil help
-   If the command is not found, use ~/.local/bin/fastpencil and tell me the line to add to PATH.
-5. Read ~/.fastpencil/plugin/fastpencil/skills/fastpencil/SKILL.md and follow it. Open the viewer
-   so I can watch, then ask me what to design.
+   If the command is not found, use ~/.local/bin/fastpencil and tell me the
+   line to add to PATH.
+5. Read ~/.fastpencil/plugin/fastpencil/skills/fastpencil/SKILL.md and follow
+   it. Open the viewer so I can watch, then ask me what to design.
 ```
 
 It works in Claude Code and Codex. From your next session, start with `/fastpencil` in Claude Code or `$fastpencil` in Codex. To remove it: `~/.fastpencil/scripts/install.sh --uninstall`.
