@@ -1,0 +1,9 @@
+{
+  "name": "fastpencil",
+  "version": "1.0.0",
+  "description": "Design expertise for FastPencil and .fig files: workspaces, parallel subagents, reusable components, layout, typography, color, accessibility, motion and web performance.",
+  "author": { "name": "octaviusp" },
+  "license": "MIT",
+  "repository": "https://github.com/octaviusp/FastPencil",
+  "keywords": ["fastpencil", "openpencil", "fig", "design-system", "accessibility", "motion"]
+}

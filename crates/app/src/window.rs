@@ -1,0 +1,664 @@
+//! AppKit: one window whose view is a Metal layer, the menu, and a text view for the search.
+//! A frame is drawn only when the viewer says it is stale.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+use fastpencil_core::coretext::Font;
+use fastpencil_core::live::{self, Tail};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGColorSpace;
+use objc2_foundation::*;
+use objc2_metal::{MTLCommandBuffer, MTLCommandQueue};
+use objc2_quartz_core::{CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate, CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer, kCAGravityTopLeft};
+
+use crate::bell::Bell;
+use crate::bench::Bench;
+use crate::gpu::{FORMAT, Gpu};
+use crate::paint::{Loader, Painter};
+use crate::reader::Reader;
+use crate::viewer::{Clip, Key, Mods, Viewer};
+
+pub struct State {
+    viewer: RefCell<Viewer>,
+    painter: RefCell<Painter>,
+    loader: Loader,
+    layer: Retained<CAMetalLayer>,
+    link: OnceCell<Retained<CAMetalDisplayLink>>,
+    /// The frames a second asked of the display.
+    pace: Cell<f32>,
+    text: OnceCell<Retained<NSTextView>>,
+    /// Whether the text view is on screen.
+    typing: Cell<bool>,
+    bench: RefCell<Option<Bench>>,
+    started: Instant,
+    shown: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements beyond being used on the main thread.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = State]
+    #[name = "FastPencilView"]
+    pub struct View;
+
+    // SAFETY: the protocol asks nothing of implementers.
+    unsafe impl NSObjectProtocol for View {}
+
+    // SAFETY: the methods have the protocol's signatures.
+    unsafe impl NSTextDelegate for View {
+        #[unsafe(method(textDidChange:))]
+        fn text_changed(&self, _: &NSNotification) {
+            if let Some(text) = self.ivars().text.get() {
+                let value = text.string().to_string();
+                self.with(|viewer| viewer.typed(&value));
+            }
+        }
+    }
+
+    // SAFETY: as above.
+    unsafe impl NSTextViewDelegate for View {
+        #[unsafe(method(textView:doCommandBySelector:))]
+        fn text_command(&self, _: &NSTextView, command: Sel) -> bool {
+            self.commanded(command)
+        }
+    }
+
+    // SAFETY: the method has the protocol's signature.
+    unsafe impl CAMetalDisplayLinkDelegate for View {
+        #[unsafe(method(metalDisplayLink:needsUpdate:))]
+        fn needs_update(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
+            self.tick(link, update);
+        }
+    }
+
+    // SAFETY: the overrides have NSView's and NSResponder's own signatures.
+    impl View {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the superclass's own method.
+            let () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.fit();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing_changed(&self) {
+            self.fit();
+        }
+
+        #[unsafe(method(imageReady))]
+        fn image_ready(&self) {
+            self.with(|viewer| self.ivars().loader.take(viewer));
+        }
+
+        #[unsafe(method(filesChanged))]
+        fn files_changed(&self) {
+            self.with(Viewer::follow);
+        }
+
+        #[unsafe(method(wake))]
+        fn wake(&self) {
+            self.with(|viewer| _ = viewer.animate());
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let (x, y) = self.at(event);
+            // The empty part of the bar moves the window, and a double click there zooms it.
+            let bar = y < crate::viewer::BAR && !self.ivars().viewer.borrow().hits.iter().any(|(rect, _)| crate::ui::inside(*rect, x, y));
+            if let (true, Some(window)) = (bar, self.window()) {
+                if event.clickCount() == 2 { window.performZoom(None) } else { window.performWindowDragWithEvent(event) }
+                return;
+            }
+            self.with(|viewer| viewer.mouse_down(x, y, event.clickCount(), mods(event)));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let (x, y) = self.at(event);
+            self.with(|viewer| viewer.mouse_dragged(x, y));
+            self.point();
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _: &NSEvent) {
+            self.with(Viewer::mouse_up);
+            self.point();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            let (x, y) = self.at(event);
+            self.with(|viewer| viewer.mouse_moved(x, y));
+            self.point();
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scrolled(&self, event: &NSEvent) {
+            let lines = if event.hasPreciseScrollingDeltas() { 1.0 } else { 12.0 };
+            let (dx, dy) = (event.scrollingDeltaX() * lines, event.scrollingDeltaY() * lines);
+            self.with(|viewer| viewer.wheel(dx, dy, mods(event).command));
+        }
+
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnified(&self, event: &NSEvent) {
+            self.with(|viewer| viewer.pinch(1.0 + event.magnification()));
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if event.keyCode() == SPACE {
+                self.with(|viewer| viewer.space = true);
+                return self.point();
+            }
+            self.pressed(event);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            if event.keyCode() == SPACE {
+                self.with(|viewer| viewer.space = false);
+                self.point();
+            }
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, event: &NSEvent) -> bool {
+            // While something is searched, ⌘C, ⌘V, ⌘Z and ⌘A are the text view's.
+            !self.ivars().typing.get() && mods(event).command && self.pressed(event)
+        }
+    }
+);
+
+const SPACE: u16 = 49;
+
+fn put(clip: &Clip, board: &NSPasteboard) {
+    board.clearContents();
+    // SAFETY: the types are AppKit's own names.
+    unsafe {
+        match clip {
+            Clip::Png(png) => board.setData_forType(Some(&NSData::with_bytes(png)), NSPasteboardTypePNG),
+            Clip::Text(text) => board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString),
+        };
+    }
+}
+
+fn mods(event: &NSEvent) -> Mods {
+    let flags = event.modifierFlags();
+    Mods {
+        command: flags.contains(NSEventModifierFlags::Command),
+        shift: flags.contains(NSEventModifierFlags::Shift),
+        option: flags.contains(NSEventModifierFlags::Option),
+    }
+}
+
+fn key(event: &NSEvent) -> Option<Key> {
+    Some(match event.keyCode() {
+        53 => Key::Escape,
+        36 | 76 => Key::Enter,
+        125 => Key::Down,
+        126 => Key::Up,
+        // The digit keys by their place, whatever ⇧ makes of them on this layout.
+        18 if event.modifierFlags().contains(NSEventModifierFlags::Shift) => Key::Char('!'),
+        19 if event.modifierFlags().contains(NSEventModifierFlags::Shift) => Key::Char('@'),
+        _ => Key::Char(event.charactersIgnoringModifiers()?.to_string().chars().next()?),
+    })
+}
+
+impl View {
+    fn new(viewer: Viewer, bench: Option<Bench>, started: Instant, mtm: MainThreadMarker) -> Retained<Self> {
+        let layer = CAMetalLayer::new();
+        layer.setDevice(Some(&viewer.gpu.device));
+        layer.setPixelFormat(FORMAT);
+        layer.setFramebufferOnly(true);
+        // With two, a frame waits for the compositor to let go of the last one and half are lost.
+        layer.setMaximumDrawableCount(3);
+        // SAFETY: the gravity is CoreAnimation's own. A window being resized keeps its scale.
+        layer.setContentsGravity(unsafe { kCAGravityTopLeft });
+        layer.setOpaque(true);
+        // SAFETY: the name is one of CoreGraphics' own.
+        let space = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }));
+        layer.setColorspace(space.as_deref());
+        let target = Main(Cell::new(None));
+        let shared = std::sync::Arc::new(target);
+        let waker = std::sync::Arc::clone(&shared);
+        let state = State {
+            viewer: RefCell::new(viewer),
+            painter: RefCell::default(),
+            loader: Loader::new(move || waker.call(sel!(imageReady))),
+            layer,
+            link: OnceCell::new(),
+            pace: Cell::new(0.0),
+            text: OnceCell::new(),
+            typing: Cell::new(false),
+            bench: RefCell::new(bench),
+            started,
+            shown: Cell::new(false),
+        };
+        let this = Self::alloc(mtm).set_ivars(state);
+        // SAFETY: the superclass's designated initializer.
+        let view: Retained<Self> = unsafe { msg_send![super(this), init] };
+        shared.0.set(Some(NonNull::from(&*view).cast()));
+        std::mem::forget(std::sync::Arc::clone(&shared));
+        let waker = std::sync::Arc::clone(&shared);
+        view.ivars().viewer.borrow_mut().reader = Some(Reader::new(move || waker.call(sel!(filesChanged))));
+        watch(shared);
+        view.setLayer(Some(&view.ivars().layer));
+        view.setWantsLayer(true);
+        view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::Never);
+        view
+    }
+
+    /// Keys the text view leaves to the search: whether they did something there.
+    fn commanded(&self, command: Sel) -> bool {
+        let key = match () {
+            () if command == sel!(cancelOperation:) => Key::Escape,
+            () if command == sel!(insertNewline:) || command == sel!(insertTab:) => Key::Enter,
+            () if command == sel!(moveUp:) => Key::Up,
+            () if command == sel!(moveDown:) => Key::Down,
+            () => return false,
+        };
+        self.with(|viewer| _ = viewer.key(key, Mods::default()));
+        true
+    }
+
+    fn at(&self, event: &NSEvent) -> (f64, f64) {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        (point.x, point.y)
+    }
+
+    /// Runs something on the viewer, then brings AppKit in line with what it became. Nothing of
+    /// AppKit is called while the viewer is borrowed: it may call back.
+    fn with(&self, act: impl FnOnce(&mut Viewer)) {
+        let Ok(mut viewer) = self.ivars().viewer.try_borrow_mut() else { return };
+        act(&mut viewer);
+        let (ask, folder) = (std::mem::take(&mut viewer.ask), std::mem::take(&mut viewer.ask_folder));
+        let clip = viewer.clip.take();
+        let (stale, wake) = (viewer.stale, viewer.wake());
+        if let Ok(mut watched) = WATCHED.lock()
+            && !watched.iter().eq(viewer.docs.iter().map(|doc| &doc.path))
+        {
+            *watched = viewer.docs.iter().map(|doc| doc.path.clone()).collect();
+        }
+        drop(viewer);
+        if stale && let Some(link) = self.ivars().link.get() {
+            link.setPaused(false);
+        }
+        if let Some(delay) = wake {
+            // One is enough, the next to come: there would be another for each move of the mouse.
+            // SAFETY: `wake` is defined above and takes no argument.
+            unsafe {
+                let () = msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: self, selector: sel!(wake), object: None::<&AnyObject>];
+                self.performSelector_withObject_afterDelay(sel!(wake), None, delay.as_secs_f64()) };
+        }
+        self.sync_text();
+        if let Some(clip) = clip {
+            put(&clip, &NSPasteboard::generalPasteboard());
+        }
+        if ask {
+            self.ask_file();
+        }
+        if folder {
+            self.ask_folder();
+        }
+    }
+
+    fn pressed(&self, event: &NSEvent) -> bool {
+        let Some(key) = key(event) else { return false };
+        let mut done = false;
+        self.with(|viewer| done = viewer.key(key, mods(event)));
+        self.point();
+        done
+    }
+
+    fn point(&self) {
+        let viewer = self.ivars().viewer.borrow();
+        let cursor = match () {
+            () if viewer.panning() => NSCursor::closedHandCursor(),
+            () if viewer.pointing() => NSCursor::pointingHandCursor(),
+            () => NSCursor::arrowCursor(),
+        };
+        cursor.set();
+    }
+
+    fn fit(&self) {
+        let size = self.bounds().size;
+        let scale = self.window().map_or(2.0, |window| window.backingScaleFactor());
+        if size.width < 1.0 || size.height < 1.0 {
+            return;
+        }
+        let layer = &self.ivars().layer;
+        layer.setContentsScale(scale);
+        layer.setDrawableSize(CGSize { width: (size.width * scale).round(), height: (size.height * scale).round() });
+        self.with(|viewer| viewer.resized(size.width, size.height, scale));
+    }
+
+    /// The display is ready for a frame and hands over the buffer to draw it in.
+    fn tick(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
+        let state = self.ivars();
+        let Ok(mut viewer) = state.viewer.try_borrow_mut() else { return };
+        let mut bench = state.bench.borrow_mut();
+        if let Some(bench) = bench.as_mut() {
+            bench.step(&mut viewer, update.targetPresentationTimestamp());
+        }
+        let moving = viewer.animate();
+        let pace = viewer.pace();
+        if state.pace.replace(pace) != pace {
+            link.setPreferredFrameRateRange(CAFrameRateRange { minimum: pace / 2.0, maximum: pace, preferred: pace });
+        }
+        if !viewer.stale && bench.is_none() {
+            link.setPaused(!moving);
+            return;
+        }
+        let begun = Instant::now();
+        let drawable = update.drawable();
+        let Some(commands) = viewer.gpu.queue.commandBuffer() else { return };
+        state.painter.borrow_mut().paint(&mut viewer, &state.loader, &commands, &drawable.texture());
+        commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
+        commands.commit();
+        if let Some(bench) = bench.as_mut() {
+            bench.drew(begun.elapsed(), &commands);
+        }
+        if !state.shown.replace(true) && std::env::var_os("FASTPENCIL_TIMING").is_some() {
+            commands.waitUntilCompleted();
+            eprintln!("first frame {:.1} ms after launch", state.started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
+    fn text_view(&self) -> &NSTextView {
+        self.ivars().text.get_or_init(|| {
+            let text = NSTextView::initWithFrame(NSTextView::alloc(self.mtm()), CGRect::default());
+            text.setDrawsBackground(false);
+            text.setRichText(false);
+            text.setAllowsUndo(true);
+            text.setAutomaticQuoteSubstitutionEnabled(false);
+            text.setAutomaticDashSubstitutionEnabled(false);
+            text.setAutomaticTextReplacementEnabled(false);
+            text.setAutomaticSpellingCorrectionEnabled(false);
+            text.setContinuousSpellCheckingEnabled(false);
+            text.setTextContainerInset(NSSize { width: 0.0, height: 0.0 });
+            text.setHorizontallyResizable(false);
+            text.setVerticallyResizable(false);
+            // SAFETY: the container is the view's own, read on the main thread.
+            if let Some(container) = unsafe { text.textContainer() } {
+                container.setLineFragmentPadding(0.0);
+            }
+            let font = Font::system(15.0, false);
+            // SAFETY: a CTFont is an NSFont: the two are toll-free bridged.
+            text.setFont(Some(unsafe { &*(font.address() as *const NSFont) }));
+            text.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.95)));
+            text.setInsertionPointColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.29, 0.55, 1.0, 1.0)));
+            text.setDelegate(Some(ProtocolObject::from_ref(self)));
+            text
+        })
+    }
+
+    /// Shows the text view while there is a search, and takes it away after.
+    fn sync_text(&self) {
+        let (open, field) = {
+            let viewer = self.ivars().viewer.borrow();
+            (viewer.palette.is_some(), viewer.palette_input())
+        };
+        if self.ivars().typing.replace(open) == open {
+            return;
+        }
+        let text = self.text_view();
+        if !open {
+            text.removeFromSuperview();
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+            }
+            return;
+        }
+        text.setString(&NSString::from_str(""));
+        let [x0, y0, x1, y1] = field.map(f64::from);
+        text.setFrame(CGRect { origin: CGPoint { x: x0, y: y0 }, size: CGSize { width: x1 - x0, height: y1 - y0 } });
+        self.addSubview(text);
+        if let Some(window) = self.window() {
+            window.makeFirstResponder(Some(text));
+        }
+    }
+
+    fn ask_folder(&self) {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setCanCreateDirectories(true);
+        panel.setPrompt(Some(&NSString::from_str("Export")));
+        panel.setMessage(Some(&NSString::from_str("A PNG of each layer picked goes in this folder")));
+        if panel.runModal() == NSModalResponseOK
+            && let Some(folder) = panel.URLs().iter().next().and_then(|url| url.path())
+        {
+            self.with(|viewer| viewer.export(folder.to_string().as_ref()));
+        }
+    }
+
+    fn ask_file(&self) {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setAllowsMultipleSelection(true);
+        // A folder becomes a workspace.
+        panel.setCanChooseDirectories(true);
+        panel.setMessage(Some(&NSString::from_str("Open .fig files, or add a folder as a workspace")));
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str("fig")])));
+        if panel.runModal() == NSModalResponseOK {
+            let paths: Vec<PathBuf> = panel.URLs().iter().filter_map(|url| url.path()).map(|path| PathBuf::from(path.to_string())).collect();
+            self.with(|viewer| paths.iter().for_each(|path| viewer.open(path)));
+        }
+    }
+}
+
+/// The view, for threads that may only ask the main one to call it.
+struct Main(Cell<Option<NonNull<AnyObject>>>);
+
+// SAFETY: the pointer is set before any other thread sees it and the view lives as long as the
+// process; other threads only pass it to `performSelectorOnMainThread`, which any thread may call.
+unsafe impl Send for Main {}
+// SAFETY: as above.
+unsafe impl Sync for Main {}
+
+impl Main {
+    fn call(&self, method: Sel) {
+        if let Some(view) = self.0.get() {
+            // SAFETY: the methods named take no argument and run on the main thread.
+            let () = unsafe { msg_send![view.as_ref(), performSelectorOnMainThread: method, withObject: None::<&AnyObject>, waitUntilDone: false] };
+        }
+    }
+}
+
+/// Looks at the open files' dates off the main thread, which hears only of a change.
+fn watch(main: std::sync::Arc<Main>) {
+    std::thread::spawn(move || {
+        let mut known = Vec::new();
+        let bell = Bell::new();
+        loop {
+            // An agent's word comes at once; what other programs write, at the next look.
+            let rang = bell.wait(Duration::from_millis(300));
+            let mut paths = WATCHED.lock().map(|paths| paths.clone()).unwrap_or_default();
+            paths.extend(crate::home::list());
+            let now: Vec<_> = paths.iter().map(|path| crate::doc::modified(path)).collect();
+            if rang || now != known {
+                known = now;
+                main.call(sel!(filesChanged));
+            }
+        }
+    });
+}
+
+pub static WATCHED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = OnceCell<Retained<View>>]
+    #[name = "FastPencilDelegate"]
+    struct Delegate;
+
+    // SAFETY: the protocol asks nothing of implementers.
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    // SAFETY: the methods have the protocol's signatures.
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn ends_with_window(&self, _: &NSApplication) -> bool {
+            true
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn became_active(&self, _: &NSNotification) {
+            if let Some(view) = self.ivars().get() {
+                view.with(|viewer| {
+                    viewer.calm = calm();
+                    viewer.follow();
+                });
+            }
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            let paths: Vec<PathBuf> = urls.iter().filter_map(|url| url.path()).map(|path| PathBuf::from(path.to_string())).collect();
+            if let Some(view) = self.ivars().get() {
+                view.with(|viewer| paths.iter().for_each(|path| viewer.open(path)));
+            }
+        }
+    }
+);
+
+/// Whether the person asked for less motion, of the system or of FastPencil alone.
+fn calm() -> bool {
+    std::env::var_os("FASTPENCIL_CALM").is_some() || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let bar = NSMenu::new(mtm);
+    let add = |title: &str, items: &[(&str, Sel, &str)]| {
+        let holder = NSMenuItem::new(mtm);
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        for (name, action, key) in items {
+            // SAFETY: the actions are AppKit's own.
+            unsafe { menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(name), Some(*action), &NSString::from_str(key)) };
+        }
+        holder.setSubmenu(Some(&menu));
+        bar.addItem(&holder);
+    };
+    add("FastPencil", &[("Hide FastPencil", sel!(hide:), "h"), ("Quit FastPencil", sel!(terminate:), "q")]);
+    // The search field finds its shortcuts here.
+    add("Edit", &[("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")]);
+    add("Window", &[("Minimize", sel!(performMiniaturize:), "m"), ("Enter Full Screen", sel!(toggleFullScreen:), "f")]);
+    bar
+}
+
+pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("the window must open on the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    let measuring = bench.is_some();
+    app.setActivationPolicy(if measuring { NSApplicationActivationPolicy::Accessory } else { NSApplicationActivationPolicy::Regular });
+    let mut viewer = Viewer::new(Gpu::new()?);
+    let screen = NSScreen::mainScreen(mtm).map_or(CGSize { width: 1440.0, height: 900.0 }, |screen| screen.visibleFrame().size);
+    let size = if bench.is_some() { CGSize { width: 1440.0, height: 900.0 } } else { CGSize { width: (screen.width * 0.9).min(1680.0), height: (screen.height * 0.92).min(1050.0) } };
+    viewer.resized(size.width, size.height, 2.0);
+    if !measuring {
+        viewer.tail = live::folder().map(|folder| Tail::new(folder.join("live")));
+        viewer.calm = calm();
+    }
+    files.iter().for_each(|file| viewer.open(file));
+    viewer.follow();
+    let view = View::new(viewer, bench, started, mtm);
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
+    let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size };
+    // SAFETY: the window is kept by the application until it closes, and is not released then.
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, style, NSBackingStoreType::Buffered, false);
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    window.setTitlebarAppearsTransparent(true);
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setTitle(&NSString::from_str("FastPencil"));
+    window.setMinSize(NSSize { width: 760.0, height: 480.0 });
+    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.102, 1.0)));
+    // SAFETY: the name is AppKit's own.
+    window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+    // An empty toolbar makes the title bar as tall as ours, which centers the traffic lights.
+    let toolbar = NSToolbar::new(mtm);
+    window.setToolbar(Some(&toolbar));
+    window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+    window.setContentView(Some(&view));
+    window.setAcceptsMouseMovedEvents(true);
+    window.makeFirstResponder(Some(&view));
+    let link = CAMetalDisplayLink::initWithMetalLayer(<CAMetalDisplayLink as objc2::AnyThread>::alloc(), &view.ivars().layer);
+    link.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+    // SAFETY: the mode is Foundation's own, and the run loop is this thread's.
+    unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+    let _ = view.ivars().link.set(link);
+    let delegate = Delegate::alloc(mtm).set_ivars(OnceCell::from(view.clone()));
+    // SAFETY: NSObject's own initializer.
+    let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.setMainMenu(Some(&menu(mtm)));
+    window.center();
+    if measuring {
+        // A measurement never takes the keyboard from what the person is doing.
+        // It floats, since a covered window is given no frames.
+        window.setLevel(NSFloatingWindowLevel);
+        window.orderFrontRegardless();
+    } else {
+        // For checks that run beside a person at work: in sight, without taking the keyboard.
+        if std::env::var_os("FASTPENCIL_BACKGROUND").is_some() {
+            window.setLevel(NSFloatingWindowLevel);
+            window.orderFrontRegardless();
+        } else {
+            window.makeKeyAndOrderFront(None);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
+    }
+    app.run();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clipboard_gets_what_was_copied() {
+        // A clipboard of its own, so the test leaves the person's alone.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        put(&Clip::Png(vec![1, 2, 3]), &board);
+        // SAFETY: the types are AppKit's own names.
+        let (png, string) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeString) };
+        assert_eq!(board.dataForType(png).map(|data| data.to_vec()), Some(vec![1, 2, 3]));
+        put(&Clip::Text("\"Button\" 1:2".into()), &board);
+        assert_eq!(board.stringForType(string).map(|text| text.to_string()).as_deref(), Some("\"Button\" 1:2"));
+        assert!(board.dataForType(png).is_none());
+    }
+}

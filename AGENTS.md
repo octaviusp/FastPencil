@@ -1,0 +1,84 @@
+# FastPencil for agents
+
+A CLI with which agents design in `.fig` files, and a native viewer where a person watches them. To design, read
+`plugin/fastpencil/skills/fastpencil/SKILL.md`. This page is for changing FastPencil itself.
+
+- A new ability goes in the CLI. The app only gets what helps a person watch, find and take things.
+- Change `crates/cli/src/help.txt` with the command it describes, then the skills that use it.
+- Never stop a FastPencil window you did not open: a person is using it.
+
+## The Zen of FastPencil
+
+- Agent first.
+- Canvas first.
+- Few menus.
+- Understood without a manual.
+- Ultra fast.
+- Made for many agents at once.
+- The person sees the work as it happens.
+- 120 fps.
+- Low memory, CPU and disk.
+
+## Where things are
+
+| Path | Holds |
+|---|---|
+| `crates/fig`, `crates/scene-graph` | Upstream's reader. Keep it mergeable: no changes here, but for `parse_canvas`, which unpacks its two chunks at once |
+| `crates/core/src/file.rs`, `kiwi.rs` | Open, patch and save a `.fig` |
+| `crates/core/src/edit.rs`, `edit/` | The edit language, auto layout, instances that follow components. `edit/ops/`: a file for each kind of op. `edit/ops/follow.rs`: saved values that follow a token |
+| `crates/core/src/page.rs`, `scene.rs` | A page resolved, then as GPU primitives |
+| `crates/core/src/workspace.rs` | Named folders of designs, for the CLI and the app |
+| `crates/core/src/live.rs` | Tells the viewer who works where |
+| `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates |
+| `crates/cli` | Arguments, teams, output. `src/help.txt` is the contract |
+| `crates/app` | The Metal viewer. `viewer.rs` is state, `paint.rs` a frame, `window.rs` AppKit |
+| `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
+| `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
+| `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |
+| `fixtures` | Designs the tests run on |
+| `scripts` | `install.sh` for a person, `bundle.sh` makes the app, `bench.py` compares with OpenPencil |
+
+## Invariants
+
+- An edit changes only the fields it names. Unknown fields and other entries are copied as bytes.
+- Every op of a script applies or none does. Saves write beside the file, then rename.
+- The app never changes a design; all it makes is a new workspace with an empty one. The CLI holds the folder's lock
+  from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
+  sorted order. The workspace list has its own lock.
+- An edit that would leave a component inside itself, or remove one still shown, fails.
+- `edit --in <area>` changes nothing outside the area, whatever the script names.
+- A token or mode change saves again only the bound layers whose value changed: records outside copies hold the resolved value, copies resolve colors on read.
+- What a command prints as an id names one layer. Inside a copy that is `Page::address`, never the bare record id.
+- A change of looks (fill, opacity, name) moves nothing. A test checks it in every fixture.
+- A pan or zoom changes a uniform and the marks; it never rebuilds the page or the panels.
+- Nothing is drawn while nothing changes.
+- The CLI links only libSystem and libiconv. `coretext.rs` loads CoreText at its first call.
+- `live.rs` writes who works where to one small file on this Mac, and the app reads it. It is news, not data: a
+  design is whole without it.
+- No AI, network access or telemetry in the app or the CLI.
+
+## Checks
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo build --release
+python3 -I plugin/fastpencil/scripts/check.py
+python3 -I plugin/fastpencil/scripts/try.py target/release/fastpencil
+target/release/fastpencil-app --ui file.fig out.png "click 600 400; key cmd+k; type button"   # no window
+target/release/fastpencil-app --bench file.fig 8                                                # a window
+```
+
+`scripts/install.sh` is tested with `HOME` set to an empty folder (keep `RUSTUP_HOME` and `CARGO_HOME`): twice, then
+`--uninstall`. `scripts/bundle.sh` writes `dist/`, or the folder given.
+
+Look at the PNG of any change to the interface. Steps are listed in `crates/app/src/script.rs`.
+
+## Aprendizajes del proyecto
+
+Leer el que corresponda antes de trabajar:
+
+- [Patrones](.agents/.skills/PATRONES.md): al diseñar o reestructurar código, o repartir trabajo entre agentes
+- [Errores](.agents/.skills/ERRORES.md): al depurar o tocar edición, guardado o variables
+- [Optimización](.agents/.skills/OPTIMIZACION.md): al mejorar velocidad, memoria o costo
+- [Técnicas](.agents/.skills/TECNICAS.md): al implementar, probar o medir

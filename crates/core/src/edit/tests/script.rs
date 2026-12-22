@@ -1,0 +1,165 @@
+//! What a script says: names, ids, paths and areas, and the errors that explain it.
+
+use super::*;
+
+#[test]
+fn what_cannot_be_done_says_why() {
+    for (script, part) in [
+        ("set \"Card\" fil=#fff", "fill"),
+        ("set \"Card\" gap=wide", "not a number"),
+        ("set \"Title\" x=4", "auto layout"),
+        ("new frame Box in \"Title\"", "holds no layers"),
+        ("mv \"Card\" in \"Card\"", "inside itself"),
+        ("use \"Buton\" in \"Card\"", "Button"),
+        ("set $9 x=1", "not made yet"),
+        ("set \"Card\" fill=$nope", "nope"),
+    ] {
+        let error = run(&mut sample(), script).unwrap_err().to_string();
+        assert!(error.starts_with("op 1: ") && error.contains(part), "{script}: {error}");
+    }
+}
+
+#[test]
+fn only_layers_can_be_edited() {
+    let mut file = open_fixture("circle-text");
+    for script in ["rm 0:0", "set 0:0 name=X", "dup 0:0", "rm 0:1"] {
+        assert!(run(&mut file, script).is_err(), "{script}");
+    }
+    let page = page_id(&file);
+    let lost = run(&mut file, &format!("new frame Z in {page}; rm $1; new rect Lost in $1")).unwrap_err();
+    assert!(lost.to_string().starts_with("op 3: there is no layer"), "{lost}");
+}
+
+#[test]
+fn later_ops_see_what_earlier_ones_did() {
+    let mut file = sample();
+    run(&mut file, r##"set Card fill=#ff0000; dup Card name=Copy"##).unwrap();
+    let built = pages(&file);
+    assert_eq!(named(&built, "Copy")[0].color(), Some([1.0, 0.0, 0.0, 1.0]));
+    let page = page_id(&file);
+    let script = format!("new frame Free in {page} w=100 h=100; new text T in $1 text=Hey; component $1; use Free in {page} name=Used");
+    run(&mut file, &script).unwrap();
+    run(&mut file, "set Used/T x=50; set Used/T y=60; set Used/T font=Arial; set Used/T fontWeight=700").unwrap();
+    let built = pages(&file);
+    let text = built[0].nodes.iter().find(|node| node.inside && node.name == "T").unwrap();
+    assert_eq!([text.x(), text.y()], [50.0, 60.0]);
+    let style = &text.text.as_ref().unwrap().style;
+    assert_eq!((style.family.as_str(), style.weight), ("Arial", 700));
+}
+
+#[test]
+fn what_a_script_made_goes_by_an_at_sign_or_a_dollar() {
+    let built = |sign: &str| {
+        let mut file = open_fixture("circle-text");
+        let script = r##"new page "Kit"; new frame "Card" in @1 layout=column w=300; new text "Big title" in "@2" text=Hi; component @2
+            use @2 in @1 x=400; set "@4/Big title" text=There; set @2/Big fill=#ff0000; dup @2 x=900; set @5 name=Last; set @1 name=Done"##;
+        run(&mut file, &script.replace("@2/Big ", "\"@2/Big title\" ").replace('@', sign)).unwrap();
+        pages(&file).iter().map(|page| (page.name.clone(), page.nodes.iter().map(|node| (node.name.clone(), at(node), node.text.as_ref().map(|text| text.chars.clone()))).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
+    assert_eq!(built("@"), built("$"));
+    assert!(built("@").iter().any(|(name, nodes)| name == "Done" && nodes.iter().any(|(name, ..)| name == "Last")));
+    let error = run(&mut sample(), "set @3 x=1").unwrap_err().to_string();
+    assert!(error.contains("@3 is not made yet"), "{error}");
+}
+
+#[test]
+fn a_name_that_starts_with_an_at_sign_still_names_its_layer() {
+    let mut file = open_fixture("circle-text");
+    let page = page_id(&file);
+    run(&mut file, &format!("new frame \"@1\" in {page} w=100 h=100; new rect Dot in \"@1\"; new rect \"@acme/logo\" in {page} w=20 h=20; new rect @2x in {page} w=10 h=10")).unwrap();
+    // In quotes it is the layer with that name; bare, the first one made.
+    run(&mut file, &format!("new rect Other in {page}; set \"@1\" w=150; set @1 w=30; set \"@1/Dot\" w=40; set \"@acme/logo\" w=50; set @acme/logo h=60; set @2x w=70")).unwrap();
+    let pages = pages(&file);
+    let wide = |name: &str| named(&pages, name)[0].w;
+    assert_eq!(["@1", "Other", "Dot", "@acme/logo", "@2x"].map(wide), [150.0, 30.0, 40.0, 50.0, 70.0]);
+    assert_eq!(named(&pages, "@acme/logo")[0].h, 60.0);
+    // An area is named from outside the script, where nothing is made yet.
+    run_in(&mut file, "set Dot w=45", Some("@1")).unwrap();
+}
+
+#[test]
+fn a_path_can_start_at_a_layer_just_made() {
+    let mut file = sample();
+    let page = page_id(&file);
+    run(&mut file, &format!("new frame Holder in {page} y=900 layout=row; use Button in $1; use Button in $1; set $3/Label text=Second")).unwrap();
+    let built = pages(&file);
+    let holder = named(&built, "Holder")[0];
+    let labels: Vec<&str> = built.iter().flat_map(|page| page.nodes.iter().enumerate().filter(|(at, node)| node.name == "Label" && page.ancestry(*at as u32).iter().any(|&above| page.nodes[above as usize].guid == holder.guid))).map(|(_, node)| node.text.as_ref().unwrap().chars.as_str()).collect();
+    assert_eq!((labels.len(), labels[1]), (2, "Second"));
+    assert_ne!(labels[0], "Second");
+}
+
+#[test]
+fn a_layer_in_a_copy_has_an_address_of_its_own() {
+    let mut file = sample();
+    let page = page_id(&file);
+    let made = run(&mut file, &format!("new frame Row in {page} x=900 layout=row; use Button in $1 \"Label\"=One; use Button in $1 \"Label\"=Two; component $1; use Row in {page} y=900; use Row in {page} y=990")).unwrap();
+    let (first, second) = (made[4].id.clone(), made[5].id.clone());
+    let address = |file: &FigFile, row: &str, text: &str| {
+        let pages = pages(file);
+        let at = select::find(&pages, row).unwrap();
+        let page = &pages[at.0];
+        (at.1..page.nodes[at.1 as usize].end).find(|&n| page.nodes[n as usize].text.as_ref().is_some_and(|t| t.chars == text)).map(|n| page.address(n))
+    };
+    let two = address(&file, &second, "Two").unwrap();
+    assert_eq!(two.split('/').count(), 3, "{two}");
+    let made = run(&mut file, &format!("set {two} text=Changed")).unwrap();
+    assert_eq!((made[0].id.as_str(), made[0].name.as_str(), made[0].copies), (two.as_str(), "Label", 0));
+    assert_eq!(address(&file, &second, "Changed"), Some(two));
+    assert!(address(&file, &first, "Two").is_some() && address(&file, &first, "Changed").is_none());
+    // Both buttons in a row answer to the name, and the error tells them apart.
+    let error = run(&mut file, &format!("set {first}/Button/Label text=x")).unwrap_err().to_string();
+    let lines: std::collections::BTreeSet<&str> = error.lines().skip(1).collect();
+    assert_eq!(lines.len(), 2, "{error}");
+}
+
+#[test]
+fn an_agent_with_an_area_cannot_reach_another() {
+    let mut file = open_fixture("circle-text");
+    let page = page_id(&file);
+    let script = format!(
+        "new frame Mine in {page} w=400 h=400 layout=column; new text Title in $1 text=a
+         new frame Theirs in {page} w=400 h=400 x=600 layout=column; new text Title in $3 text=b; new rect Dot in $3
+         new frame Chip in {page} w=40 h=20 y=600; component $6"
+    );
+    let made = run(&mut file, &script).unwrap();
+    let [mine, theirs, dot] = [0, 2, 4].map(|at| made[at].id.clone());
+    // One name in two areas means the agent's own, and components come from anywhere.
+    run_in(&mut file, "set Title text=changed; use Chip in Mine name=Placed; set Mine h=hug", Some(&mine)).unwrap();
+    let built = pages(&file);
+    let texts: Vec<&str> = named(&built, "Title").iter().map(|node| node.text.as_ref().unwrap().chars.as_str()).collect();
+    assert_eq!(texts, ["changed", "b"]);
+    assert_eq!(named(&built, "Placed").len(), 1);
+    for script in [
+        format!("set {dot} fill=#ff0000"),
+        format!("set {theirs} w=10"),
+        "rm Dot".into(),
+        "set Chip fill=#ff0000".into(),
+        "mv Title in Theirs".into(),
+        format!("new rect Loose in {page}"),
+        "new rect Loose in \"Page 1\"".into(),
+        "set Mine x=700".into(),
+        "rm Mine".into(),
+        "dup Mine".into(),
+    ] {
+        assert!(run_in(&mut file, &script, Some(&mine)).is_err(), "{script}");
+    }
+}
+
+#[test]
+fn a_script_tells_the_families_it_names_once_each() {
+    assert_eq!(fonts("set A font=\"SF Pro\" fontSize=12; set B font=Lora; set C font=lora text=\"font=No\"; use D in E \"font\"=Nor"), ["SF Pro", "Lora"]);
+    assert!(fonts("set A text=\"no font here\"").is_empty());
+}
+
+#[test]
+fn an_area_goes_by_its_id_however_it_was_named() {
+    let mut file = sample();
+    let id = named(&pages(&file), "Card")[0].id();
+    for name in [&id, "Card", "card", "Page 1/Card"] {
+        // Even when the script gives it another name.
+        let edited = run_in(&mut file, "set Title text=Hi; set Card name=Basket", Some(name)).unwrap();
+        assert_eq!(edited.area.as_ref(), Some(&id), "{name}");
+        run(&mut file, "set Basket name=Card").unwrap();
+    }
+}

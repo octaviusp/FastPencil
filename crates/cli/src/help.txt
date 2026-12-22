@@ -1,0 +1,90 @@
+fastpencil  design files at terminal speed
+
+USAGE
+  fastpencil [-w <workspace>] [-f <file.fig>] <command> [args] [--json]
+  -w shop          every file in the workspace     -w shop -w blog    in both, read at once
+  -w shop -f kit   one of its files, by name       -f a.fig -f b.fig  those two
+
+LOOK
+  c  components [query]          reusable components: size, variants, properties, uses
+  p  pages                       pages and their layer counts
+  t  tree [node] [-d depth]      layer tree of the file, a page, or one node
+  f  find <query> [--type T]     layers by name or text
+  s  show <node>                 ASCII wireframe plus the node's layout and properties
+  k  tokens [query] [--css]      variables with every mode, or a CSS custom property sheet
+  y  fonts [query]               font families installed here; another one is drawn as Inter
+
+MAKE
+  n  new <file.fig>              a design with one empty page, "Page 1"
+       --from <file>             a copy of that one: its components and tokens, with their ids
+  x  export <node>... | --all    components as code or pictures, made in parallel
+       --to react|html|png       what to make (default react)
+       -o <dir>                  write files instead of printing; png needs it
+  e  edit '<op>; <op>' | -       change the file; every op applies or none does
+     --in <node>                 keep to one layer: names mean what is in it, the rest is safe
+     -o <file.png>               and draw what changed, in the same call  [--scale 1]
+     --bg <#RRGGBB>              the color behind that picture, for a page too dark to read on
+     --all                       the same script on every file named; all change or none does
+  i  shot <node> -o <file.png>   render a node, or a whole page  [--scale 2]
+       --bg <#RRGGBB>            the color behind it, quoted: '#FFFFFF'
+
+TOGETHER
+  m  team "<name>[=WxH]" ...     an area per agent, side by side, and the line to start each with
+       --in <page or frame>      where they go (default the first page); in one with layout, fill works
+  b  brief <area>                all an agent needs: its size, commands, components and tokens
+  d  done <area>                 the area is finished; whoever watches in the viewer sees it
+     --as <name>                 with edit, brief, team or done: what you go by in the viewer
+
+MANAGE
+  w  ws                          list workspaces
+     ws new <name> [dir]         make a folder with a first design in it, and name it
+       --from <file>             the design is a copy of that one
+     ws add [name] [dir]         name a folder of .fig files; alone, this one
+     ws rm <name>                forget it (files stay)
+  o  open [file.fig]...          show files in the viewer, which follows every edit
+
+EDIT OPS
+  set <node> key=value ...                     change properties
+  new <frame|rect|ellipse|text> "<name>" in <node> key=value ...
+  new page "<name>"                            the first takes over the empty "Page 1" of a new file
+  use <component> in <node> key=value ... "Prop"="value"    place an instance
+  mv <node> in <node> [at=<n>]                 reparent, or reorder among siblings
+  mv "<page>" at=<n>                           reorder the pages, from 0
+  dup <node> key=value ...                     duplicate
+  component <node>                             turn a frame into a component; its instances follow it
+  token "<name>" <value> <mode>=<value> ...    make a variable or change it; all bound to it follow
+        value: #RRGGBB, a number or $other     the first mode is Light, others are made as named
+  rm <node>                                    delete a layer, or a page and all in it
+  keys: x y w h fill stroke strokeWidth radius opacity shadow visible name text
+        fontSize fontWeight font lineHeight letterSpacing textAlign layout=row|column|none gap padding
+        align justify clip mode
+        w h            a number, hug (its content) or fill (the room its parent has)
+        align          start center end baseline         across the layout; baseline is for rows
+        justify        start center end between          along it
+        padding        16, "8 16" (vertical, horizontal) or "8 16 8 16" (top right bottom left)
+        fill stroke    #RRGGBB #RRGGBBAA none
+        fill           also "linear 135 #4F46E5 #EC4899" (90 goes right, 180 down) or
+                       "radial #FFFFFF #FFFFFF00 80%" (from the center to the sides); 2 colors or more,
+                       each followed by its place where it needs one
+        shadow         "0 8 24 #00000033" (x y blur [spread] color), several with commas between;
+                       "inset 0 1 2 #00000033" is inside; none
+        clip           true hides what passes the edge: a new frame on a page does, one in a frame not
+        text           \n in it starts a new line
+        textAlign      left center right                a text with w=fill or a width wraps
+        lineHeight     1.4 (times the size) or 24px      letterSpacing  -2% or 1px
+        mode           Dark shows a frame and what is in it in that mode of the tokens, none undoes it
+        $name as a value binds that variable: fill=$Surface/Paper
+
+NODES
+  A node is an id (12:34), a name ("Button"), or a path ("Inicio/Header/Title").
+  A page's name works wherever a node goes: new frame "Card" in "Page 1".
+  In edit, @1 is the first layer or page made by new, use or dup in that call, @2 the second; set
+  and the other ops do not count. @1/Label is the layer Label inside it. A layer whose own name is
+  @1 goes in quotes: "@1". $1 is the same as @1.
+  A page can be renamed, moved and deleted by name; a layer with that same name comes first.
+  A layer inside a copy goes through it: 12:34/Label, or the id that tree 12:34 prints.
+  A reply of "(6 copies follow)" counts the instances an edit to a component reached.
+
+--components, --pages, --tokens and --tree work as flags too:
+  fastpencil -w acme --components button
+fastpencil --version prints the version.

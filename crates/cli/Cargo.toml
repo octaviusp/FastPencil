@@ -1,0 +1,14 @@
+[package]
+name = "fastpencil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "FastPencil's command line: components, search, ASCII, code, and edits over .fig files."
+
+[[bin]]
+name = "fastpencil"
+path = "src/main.rs"
+
+[dependencies]
+fastpencil-core.workspace = true

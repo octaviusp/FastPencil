@@ -1,0 +1,360 @@
+//! Everything drawn over the page that stays put: the tabs, the one strip of controls, the start
+//! screen, and the search.
+
+use fastpencil_core::page::{Kind, Node, Paint};
+
+use crate::crew::{colors_in, summary};
+use crate::doc::Doc;
+use crate::home::ago;
+use crate::icons::Icon;
+use crate::palette::{ROWS, Scope};
+use crate::ui::{ACCENT, ALL, Box4, COMPONENT, DIM, FAINT, GROUND, HAIRLINE, PANEL, RAISED, TEXT, Ui, white};
+use crate::viewer::{Action, BAR, Viewer};
+
+type Paper<'a> = Ui<'a, Action>;
+
+pub fn layer_icon(node: &Node) -> Icon {
+    match node.kind {
+        Kind::Component | Kind::ComponentSet => Icon::Component,
+        Kind::Instance => Icon::Instance,
+        Kind::Text => Icon::Text,
+        Kind::Group => Icon::Group,
+        Kind::Ellipse => Icon::Ellipse,
+        Kind::Vector => Icon::Vector,
+        Kind::Rect if node.fills.iter().any(|fill| matches!(fill, Paint::Image { .. })) => Icon::Image,
+        Kind::Rect => Icon::Rect,
+        _ => match node.layout.as_deref() {
+            Some(layout) if layout.column => Icon::Column,
+            Some(_) => Icon::Row,
+            None => Icon::Frame,
+        },
+    }
+}
+
+pub fn draw(viewer: &mut Viewer, ui: &mut Paper) {
+    let (w, h) = (viewer.size.0 as f32, viewer.size.1 as f32);
+    match viewer.doc() {
+        Some(doc) => {
+            if doc.whole().is_none() {
+                empty(viewer, doc, ui, w, h);
+            }
+            strip(viewer, doc, ui, w, h);
+        }
+        None => home(viewer, ui, w, h),
+    }
+    bar(viewer, ui, w);
+    if viewer.palette.is_some() {
+        palette(viewer, ui, w, h);
+    }
+    // Under the bar, one below the other: clear of the strip and of the card of what is picked.
+    let gone = viewer.doc().filter(|doc| doc.gone).map(|_| "This file is gone from the disk. You see its last version");
+    let toast = viewer.toast.as_ref().map(|(text, _)| text.as_str());
+    for (line, text) in gone.into_iter().chain(toast).enumerate() {
+        let width = ui.width(text, 13.0, false).min(w - 112.0) + 32.0;
+        let (x, y) = ((w - width) / 2.0, BAR as f32 + 14.0 + line as f32 * 44.0);
+        ui.float([x, y, x + width, y + 36.0], 18.0);
+        ui.text(text, x + 16.0, y + 18.0, 13.0, false, TEXT, width - 32.0, ALL);
+    }
+}
+
+fn button(ui: &mut Paper, icon: Icon, center: (f32, f32), action: Action) {
+    let rect = [center.0 - 14.0, center.1 - 14.0, center.0 + 14.0, center.1 + 14.0];
+    if ui.hovered(rect) {
+        ui.fill(rect, 8.0, white(0.08), ALL);
+    }
+    ui.icon(icon, center, 16.0, white(0.72), ALL);
+    ui.hit(rect, action);
+}
+
+fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
+    let bar = BAR as f32;
+    ui.fill([0.0, 0.0, w, bar], 0.0, GROUND, ALL);
+    ui.fill([0.0, bar - 1.0, w, bar], 0.0, HAIRLINE, ALL);
+    let open = viewer.doc().is_some();
+    // The tabs sit in the middle and give up width before they give up being centered.
+    let titles: Vec<String> = viewer.docs.iter().map(Doc::title).collect();
+    let room = (w - 300.0).max(120.0);
+    let wants: Vec<f32> = titles.iter().zip(&viewer.docs).map(|(title, doc)| (ui.width(title, 12.5, false) + 44.0 + if colors_in(&viewer.crew, &doc.path).is_empty() { 0.0 } else { 40.0 }).min(200.0)).collect();
+    // The one shown keeps its width; the rest share what is left.
+    let shown = viewer.active.map_or(0.0, |at| wants[at]);
+    let most = ((room - 72.0 - shown) / (titles.len().max(2) - 1) as f32 - 4.0).clamp(44.0, 200.0);
+    let widths: Vec<f32> = wants.into_iter().enumerate().map(|(at, wants)| if viewer.active == Some(at) { wants } else { wants.min(most) }).collect();
+    let total = 36.0 + widths.iter().map(|width| width + 4.0).sum::<f32>() + 32.0;
+    let mut x = ((w - total) / 2.0).max(124.0);
+    let middle = bar / 2.0;
+    let pill = |ui: &mut Paper, rect: Box4, on: bool| {
+        if on {
+            ui.fill(rect, 14.0, RAISED, ALL);
+        } else if ui.hovered(rect) {
+            ui.fill(rect, 14.0, white(0.06), ALL);
+        }
+    };
+    let home = [x, middle - 14.0, x + 32.0, middle + 14.0];
+    pill(ui, home, !open);
+    ui.icon(Icon::Home, (x + 16.0, middle), 16.0, if open { DIM } else { TEXT }, ALL);
+    ui.hit(home, Action::Home);
+    x += 36.0;
+    for (at, (title, width)) in titles.iter().zip(widths).enumerate() {
+        let on = viewer.active == Some(at);
+        let rect = [x, middle - 14.0, x + width, middle + 14.0];
+        pill(ui, rect, on);
+        ui.hit(rect, Action::Tab(at));
+        let tight = width < 100.0;
+        let edge = if tight { 9.0 } else { 14.0 };
+        let took = dots(viewer, &viewer.docs[at].path, ui, x + edge, middle, if tight { 1 } else { 4 }, ALL);
+        let end = if ui.hovered(rect) || !tight { 28.0 } else { edge };
+        ui.text(title, x + edge + took, middle, 12.5, false, if on { TEXT } else { DIM }, width - edge - end - took, ALL);
+        let close = [x + width - 25.0, middle - 9.0, x + width - 7.0, middle + 9.0];
+        if ui.hovered(rect) {
+            if ui.hovered(close) {
+                ui.fill(close, 9.0, white(0.12), ALL);
+            }
+            ui.icon(Icon::Close, (x + width - 16.0, middle), 13.0, DIM, ALL);
+            ui.hit(close, Action::CloseTab(at));
+        }
+        x += width + 4.0;
+    }
+    button(ui, Icon::Plus, (x + 14.0, middle), Action::Ask);
+    crew(viewer, ui, x + 32.0, w, middle);
+}
+
+/// A page with nothing on it says so, and where there is something.
+fn empty(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
+    let busy = |at: usize| viewer.crew.iter().any(|agent| agent.file == doc.path && Some(agent.page) == doc.page_guid(at));
+    let other = doc.pages.iter().map(|(at, name)| (busy(*at), doc.count(*at), *at, name)).filter(|(_, count, ..)| *count > 0).max_by_key(|&(busy, count, ..)| (busy, count));
+    let y = h / 2.0 - 20.0;
+    let mut middle = |text: &str, y: f32, size: f32, bold: bool, color| {
+        let took = ui.width(text, size, bold);
+        ui.text(text, (w - took) / 2.0, y, size, bold, color, w, ALL);
+    };
+    middle("This page is empty", y - 14.0, 20.0, true, TEXT);
+    let Some((_, count, at, name)) = other else {
+        middle("What your agent draws appears here as it draws it", y + 16.0, 13.5, false, DIM);
+        let prompt = "Copy a prompt for your agent";
+        let took = ui.width(prompt, 13.0, false) + 46.0;
+        let rect = [(w - took) / 2.0, y + 38.0, (w + took) / 2.0, y + 72.0];
+        ui.fill(rect, 8.0, if ui.hovered(rect) { white(0.14) } else { RAISED }, ALL);
+        ui.icon(Icon::Copy, (rect[0] + 19.0, y + 55.0), 15.0, DIM, ALL);
+        ui.text(prompt, rect[0] + 32.0, y + 55.0, 13.0, false, TEXT, took, ALL);
+        return ui.hit(rect, Action::CopyPrompt);
+    };
+    middle(&format!("There {} in {name}", if count == 1 { "is 1 design".to_owned() } else { format!("are {count} designs") }), y + 16.0, 13.5, false, DIM);
+    let text = format!("See {name}");
+    let took = ui.width(&text, 13.0, true).min(260.0) + 36.0;
+    let button = [(w - took) / 2.0, y + 38.0, (w + took) / 2.0, y + 72.0];
+    ui.fill(button, 8.0, ACCENT, ALL);
+    ui.text(&text, button[0] + 18.0, y + 55.0, 13.0, true, white(1.0), 260.0, ALL);
+    ui.hit(button, Action::Page(at));
+}
+
+/// Who is at work, in the corner that starts at `from`: a click goes there.
+fn crew(viewer: &Viewer, ui: &mut Paper, from: f32, w: f32, middle: f32) {
+    const STEP: f32 = 20.0;
+    let most = (((w - 60.0 - from) / STEP) as usize).clamp(1, 8);
+    let mut x = w - 28.0;
+    let mut told = None;
+    for (at, agent) in viewer.crew.iter().enumerate().rev().take(most) {
+        let rect = [x - 12.0, middle - 12.0, x + 12.0, middle + 12.0];
+        // The next one covers a part of it.
+        if ui.hovered([x - 8.0, rect[1], x + 12.0, rect[3]]) {
+            told = Some((x, agent));
+        }
+        ui.fill([rect[0] - 2.0, rect[1] - 2.0, rect[2] + 2.0, rect[3] + 2.0], 14.0, GROUND, ALL);
+        ui.fill(rect, 12.0, agent.color(), ALL);
+        let letter: String = agent.name.chars().next().into_iter().flat_map(char::to_uppercase).collect();
+        let took = ui.width(&letter, 11.5, true);
+        ui.text(&letter, x - took / 2.0, middle, 11.5, true, [0.07, 0.07, 0.09, 1.0], 24.0, ALL);
+        ui.hit(rect, Action::Agent(at));
+        x -= STEP;
+    }
+    if let Some((x, agent)) = told {
+        let status = agent.status();
+        let text = format!("{} · {} {}", agent.full(), status.text, status.ago);
+        let wide = ui.width(text.trim_end(), 12.5, false).min(w - 48.0) + 24.0;
+        let left = (x - wide / 2.0).min(w - wide - 12.0);
+        ui.float([left, middle + 20.0, left + wide, middle + 48.0], 8.0);
+        ui.text(text.trim_end(), left + 12.0, middle + 34.0, 12.5, false, TEXT, wide - 24.0, ALL);
+    }
+    let mut text = summary(&viewer.crew, viewer.doc().map(|doc| doc.path.as_path()));
+    let more = viewer.crew.len().saturating_sub(most);
+    if more > 0 {
+        text = if text.is_empty() { format!("+{more}") } else { format!("{text}   +{more}") };
+    }
+    // Beside the tabs only where they leave it room.
+    let took = ui.width(&text, 12.0, false);
+    if took > 0.0 && x - took > from {
+        ui.text(&text, x - took, middle, 12.0, false, DIM, took + 1.0, ALL);
+    }
+}
+
+/// A dot for each agent at work on a file, and the room they took.
+fn dots(viewer: &Viewer, file: &std::path::Path, ui: &mut Paper, x: f32, middle: f32, most: usize, clip: u32) -> f32 {
+    let colors = colors_in(&viewer.crew, file);
+    for (at, color) in colors.iter().take(most).enumerate() {
+        let left = x + at as f32 * 9.0;
+        ui.fill([left, middle - 3.0, left + 6.0, middle + 3.0], 3.0, *color, clip);
+    }
+    if colors.is_empty() { 0.0 } else { colors.len().min(most) as f32 * 9.0 + 3.0 }
+}
+
+/// The controls of a file, all of them: its pages, its components, search and zoom.
+fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
+    let page = doc.pages.iter().find(|(at, _)| *at == doc.at).map_or("", |(_, name)| name.as_str());
+    let count = match doc.components.len() {
+        1 => "1 component".to_owned(),
+        count => format!("{count} components"),
+    };
+    let zoom = format!("{:.0}%", viewer.camera().zoom * 100.0);
+    let here = viewer.crew.iter().any(|agent| agent.file == doc.path);
+    let mut parts = vec![
+        (Some(Icon::Layers), page, Action::Find(Scope::Pages)),
+        (Some(Icon::Component), count.as_str(), Action::Find(Scope::Components)),
+        (Some(Icon::Search), "", Action::Find(Scope::All)),
+        (None, "−", Action::ZoomOut),
+        (None, zoom.as_str(), Action::ZoomFit),
+        (None, "+", Action::ZoomIn),
+    ];
+    if here {
+        parts.push((Some(Icon::Cursor), if viewer.along { "Following" } else { "Follow" }, Action::Follow));
+    }
+    // The zoom's number changes on every frame of a pinch; its place does not.
+    let wide = |ui: &mut Paper, (icon, text, _): &(Option<Icon>, &str, Action)| match (icon, *text) {
+        (Some(_), "") | (None, "−" | "+") => 36.0,
+        (Some(_), text) => ui.width(text, 12.5, false).min(180.0) + 46.0,
+        (None, text) => if text.len() > 5 { 60.0 } else { 48.0 },
+    };
+    let widths: Vec<f32> = parts.iter().map(|part| wide(ui, part)).collect();
+    let total: f32 = widths.iter().sum::<f32>() + 8.0;
+    let (left, top, bottom) = ((w - total) / 2.0, h - 56.0, h - 16.0);
+    let rect = [left, top, left + total, bottom];
+    ui.float(rect, 12.0);
+    ui.hit(rect, Action::Nothing);
+    let middle = (top + bottom) / 2.0;
+    let mut x = left + 4.0;
+    for ((icon, text, action), width) in parts.into_iter().zip(widths) {
+        let area = [x, top + 4.0, x + width, bottom - 4.0];
+        if ui.hovered(area) {
+            ui.fill(area, 8.0, white(0.08), ALL);
+        }
+        if let Some(icon) = icon {
+            let tint = match icon {
+                Icon::Component => COMPONENT,
+                Icon::Cursor if viewer.along => ACCENT,
+                _ => DIM,
+            };
+            ui.icon(icon, (x + 18.0, middle), 15.0, tint, ALL);
+            ui.text(text, x + 32.0, middle, 12.5, false, TEXT, 180.0, ALL);
+        } else {
+            let took = ui.width(text, 12.5, false);
+            ui.text(text, x + (width - took) / 2.0, middle, 12.5, false, TEXT, width, ALL);
+        }
+        ui.hit(area, action);
+        x += width;
+    }
+}
+
+/// The two ways to begin, and the room they took.
+fn starts(ui: &mut Paper, x: f32, middle: f32, clip: u32) -> f32 {
+    let mut left = x;
+    for (icon, text, action, color) in [(Icon::Plus, "New workspace", Action::Find(Scope::Workspace), ACCENT), (Icon::Folder, "Open   ⌘O", Action::Ask, RAISED)] {
+        let rect = [left, middle - 17.0, left + ui.width(text, 13.0, false) + 46.0, middle + 17.0];
+        ui.fill(rect, 8.0, color, clip);
+        if ui.hovered(rect) {
+            ui.fill(rect, 8.0, white(0.08), clip);
+        }
+        ui.icon(icon, (left + 19.0, middle), 15.0, white(0.9), clip);
+        ui.text(text, left + 32.0, middle, 13.0, false, white(1.0), 200.0, clip);
+        ui.hit(rect, action);
+        left = rect[2] + 8.0;
+    }
+    left - x
+}
+
+fn home(viewer: &mut Viewer, ui: &mut Paper, w: f32, h: f32) {
+    let top = BAR as f32;
+    ui.fill([0.0, top, w, h], 0.0, GROUND, ALL);
+    let clip = ui.clip([0.0, top, w, h], 0.0);
+    let wide = (w - 96.0).min(1040.0);
+    let x = (w - wide) / 2.0;
+    if viewer.projects.is_empty() {
+        let y = h / 2.0 - 60.0;
+        ui.text("Nothing here yet", x, y, 24.0, true, TEXT, wide, clip);
+        ui.text("Ask your agent for a design and it shows up here as it is drawn, or run:", x, y + 34.0, 13.5, false, DIM, wide, clip);
+        let line = "fastpencil ws new my-app";
+        let took = ui.width(line, 13.0, false);
+        ui.fill([x, y + 54.0, x + took + 28.0, y + 90.0], 8.0, PANEL, clip);
+        ui.text(line, x + 14.0, y + 72.0, 13.0, false, TEXT, wide, clip);
+        starts(ui, x, y + 128.0, clip);
+        return;
+    }
+    let columns = ((wide + 16.0) / 256.0).floor().max(1.0);
+    let tall: f32 = viewer.projects.iter().map(|project| 56.0 + (project.files.len() as f32 / columns).ceil() * 88.0 + if project.files.is_empty() { 26.0 } else { 0.0 }).sum();
+    viewer.scroll = viewer.scroll.min(f64::from(tall + 152.0 - (h - top)).max(0.0));
+    let took = starts(ui, x, top + 40.0 - viewer.scroll as f32, clip);
+    ui.text("Search   ⌘K", x + took + 14.0, top + 40.0 - viewer.scroll as f32, 13.0, false, FAINT, 200.0, clip);
+    let card = (wide - 16.0 * (columns - 1.0)) / columns;
+    let mut y = top + 104.0 - viewer.scroll as f32;
+    for project in &viewer.projects {
+        let took = ui.text(&project.name, x, y, 17.0, true, TEXT, wide, clip);
+        ui.text(&project.dir.display().to_string(), x + took + 12.0, y + 1.0, 12.0, false, FAINT, wide - took - 12.0, clip);
+        y += 28.0;
+        if project.files.is_empty() {
+            let why = if project.dir.is_dir() { "No designs in it yet" } else { "Its folder is gone" };
+            ui.text(why, x, y + 6.0, 13.0, false, DIM, wide, clip);
+            y += 26.0;
+        }
+        for (at, file) in project.files.iter().enumerate() {
+            let column = (at % columns as usize) as f32;
+            let left = x + column * (card + 16.0);
+            let rect = [left, y, left + card, y + 72.0];
+            if y > top - 80.0 && y < h {
+                let over = ui.hovered(rect) && ui.mouse.1 > BAR;
+                ui.fill(rect, 10.0, if over { RAISED } else { PANEL }, clip);
+                ui.ring(rect, 10.0, 1.0, HAIRLINE, clip);
+                ui.text(&file.name, left + 16.0, y + 27.0, 13.5, false, TEXT, card - 32.0, clip);
+                let took = dots(viewer, &file.path, ui, left + 16.0, y + 48.0, 4, clip);
+                ui.text(&ago(file.modified), left + 16.0 + took, y + 48.0, 11.5, false, FAINT, card - 32.0, clip);
+                ui.hit([rect[0], rect[1].max(top), rect[2], rect[3]], Action::Open(file.path.clone()));
+            }
+            if column as usize + 1 == columns as usize || at + 1 == project.files.len() {
+                y += 88.0;
+            }
+        }
+        y += 28.0;
+    }
+}
+
+fn palette(viewer: &Viewer, ui: &mut Paper, w: f32, h: f32) {
+    let Some(palette) = &viewer.palette else { return };
+    ui.fill([0.0, 0.0, w, h], 0.0, [0.0, 0.0, 0.0, 0.32], ALL);
+    let input = viewer.palette_input();
+    let (x, y) = (input[0] - 44.0, input[1] - 14.0);
+    let rows = palette.shown.len().clamp(1, ROWS);
+    let rect = [x, y, x + 560.0, y + 52.0 + rows as f32 * 38.0 + 12.0];
+    ui.float(rect, 14.0);
+    ui.hit(rect, Action::Nothing);
+    ui.icon(Icon::Search, (x + 24.0, y + 26.0), 17.0, DIM, ALL);
+    if palette.query.is_empty() {
+        ui.text(palette.hint, x + 46.0, y + 26.0, 15.0, false, FAINT, 480.0, ALL);
+    }
+    ui.fill([x, y + 52.0, rect[2], y + 53.0], 0.0, HAIRLINE, ALL);
+    if palette.shown.is_empty() {
+        ui.text(palette.nothing(), x + 20.0, y + 76.0, 13.0, false, DIM, 400.0, ALL);
+    }
+    for (line, (row, choice)) in palette.rows().enumerate() {
+        let top = y + 59.0 + line as f32 * 38.0;
+        let area = [x + 7.0, top, rect[2] - 7.0, top + 37.0];
+        if row == palette.at {
+            ui.fill(area, 8.0, white(0.1), ALL);
+        } else if ui.hovered(area) {
+            ui.fill(area, 8.0, white(0.04), ALL);
+        }
+        let middle = top + 18.5;
+        let tint = if matches!(choice.icon, Icon::Component) { COMPONENT } else { DIM };
+        ui.icon(choice.icon, (x + 26.0, middle), 15.0, tint, ALL);
+        let took = ui.width(&choice.detail, 12.0, false).min(180.0);
+        ui.text(&choice.title, x + 46.0, middle, 13.5, false, TEXT, 560.0 - 46.0 - took - 40.0, ALL);
+        ui.text(&choice.detail, rect[2] - 20.0 - took, middle, 12.0, false, FAINT, 180.0, ALL);
+        ui.hit(area, Action::PaletteRow(row));
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "fastpencil-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "FastPencil's document core: scenes, components, search, ASCII, code, and lossless edits over .fig files."
+
+[dependencies]
+open-pencil-fig.workspace = true
+open-pencil-scene-graph.workspace = true
+kurbo = "0.13"
+memmap2 = "0.9"
+miniz_oxide = "0.9"
+rawzip = "0.5"
+rustc-hash = "2"
+zrip-encode = { version = "0.10.8", default-features = false, features = ["alloc"] }

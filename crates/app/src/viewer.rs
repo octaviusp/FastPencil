@@ -1,0 +1,1122 @@
+//! What the window shows and what a person can do there: look around, open files in tabs, click a
+//! component and copy it. Files change through the CLI only; the viewer follows them. It knows
+//! nothing of AppKit: the window passes events in and shows what comes out, and so do the tests.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fastpencil_core::live::{self, Event, Tail};
+use fastpencil_core::page::NONE;
+use fastpencil_core::{edit, edit::Target, select};
+use kurbo::{Point, Rect};
+
+use crate::crew::{self, Agent};
+use crate::doc::{Doc, Read, bounds};
+use crate::gpu::{Camera, Gpu};
+use crate::home::{self, Project};
+use crate::palette::{Palette, Scope};
+use crate::reader::{Done, Reader};
+use crate::shot::{self, Sheet};
+use crate::ui::Box4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Takes the click so that nothing behind it does.
+    Nothing,
+    Home,
+    Tab(usize),
+    CloseTab(usize),
+    /// Asks for files to open or a folder to keep as a workspace.
+    Ask,
+    Open(PathBuf),
+    Page(usize),
+    Layer(u32),
+    /// Goes to a layer wherever it is in the file.
+    Reveal(u64),
+    Find(Scope),
+    PaletteRow(usize),
+    CopyImage,
+    CopyReference,
+    CopyCode,
+    /// Copies the words that start an agent on this file.
+    CopyPrompt,
+    /// Makes a workspace by this name and opens its first design.
+    Workspace(String),
+    ZoomIn,
+    ZoomOut,
+    ZoomFull,
+    ZoomFit,
+    ZoomSelection,
+    /// Goes to where an agent works.
+    Agent(usize),
+    /// Goes along with the work, or stops to.
+    Follow,
+    SelectAll,
+    /// Asks for a folder and saves a picture of each layer picked.
+    Export,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Escape,
+    Enter,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub command: bool,
+    pub shift: bool,
+    pub option: bool,
+}
+
+/// What the window should put on the clipboard.
+#[derive(Debug, PartialEq)]
+pub enum Clip {
+    Png(Vec<u8>),
+    Text(String),
+}
+
+const UNREAD: &str = "Could not read the new version";
+
+/// A button held down on the canvas: a click until it travels, then a box that picks what it
+/// touches or, with the space bar, a pan.
+struct Press {
+    from: Point,
+    last: Point,
+    clicks: isize,
+    moved: bool,
+    pan: bool,
+    /// What was picked before, which ⇧ keeps, as it is found in any version.
+    kept: Option<Vec<Target>>,
+}
+
+pub struct Viewer {
+    pub gpu: Gpu,
+    pub docs: Vec<Doc>,
+    pub active: Option<usize>,
+    pub projects: Vec<Project>,
+    pub size: (f64, f64),
+    pub scale: f64,
+    pub hover: Option<u32>,
+    pub palette: Option<Palette>,
+    pub toast: Option<(String, Instant)>,
+    /// How far the start screen is scrolled.
+    pub scroll: f64,
+    pub mouse: (f64, f64),
+    /// Asks the window for a new frame, and the panels to be laid out again.
+    pub stale: bool,
+    pub panels_stale: bool,
+    /// What a click does, by where: on the panels, and on the marks over the page.
+    pub hits: Vec<(Box4, Action)>,
+    pub mark_hits: Vec<(Box4, Action)>,
+    pub ask: bool,
+    pub ask_folder: bool,
+    /// The space bar is down: a drag moves the canvas.
+    pub space: bool,
+    pub clip: Option<Clip>,
+    /// What agents tell of their work, and those at it.
+    pub tail: Option<Tail>,
+    /// Told, and not yet shown.
+    told: Vec<Event>,
+    /// Reads what changed off the main thread; without one it is read in place.
+    pub reader: Option<Reader>,
+    pub crew: Vec<Agent>,
+    /// The person asked the system for less motion.
+    pub calm: bool,
+    /// The view goes along with the work until the person moves it.
+    pub along: bool,
+    ticked: Instant,
+    /// When the person last moved something.
+    hand: Instant,
+    /// Whether what agents told before the window opened has been heard.
+    heard: bool,
+    /// Files whose tab the person closed: agents do not open those again.
+    closed: Vec<PathBuf>,
+    press: Option<Press>,
+    glide: Option<(Camera, Camera, Instant)>,
+}
+
+const GLIDE: Duration = Duration::from_millis(220);
+/// What an agent told longer ago than this is no news to show as it comes in.
+const RECENT: Duration = Duration::from_secs(20);
+const TOAST: Duration = Duration::from_millis(2600);
+/// Pixels per point in a copied image.
+const COPY_SCALE: f64 = 2.0;
+pub const BAR: f64 = 44.0;
+
+fn hit(hits: &[(Box4, Action)], (x, y): (f64, f64)) -> Option<usize> {
+    hits.iter().rposition(|(rect, _)| crate::ui::inside(*rect, x, y))
+}
+
+impl Viewer {
+    pub fn new(gpu: Gpu) -> Self {
+        Self {
+            gpu,
+            docs: Vec::new(),
+            active: None,
+            projects: home::projects(),
+            size: (1280.0, 800.0),
+            scale: 2.0,
+            hover: None,
+            palette: None,
+            toast: None,
+            scroll: 0.0,
+            mouse: (-1.0, -1.0),
+            stale: true,
+            panels_stale: true,
+            hits: Vec::new(),
+            mark_hits: Vec::new(),
+            ask: false,
+            ask_folder: false,
+            space: false,
+            clip: None,
+            tail: None,
+            told: Vec::new(),
+            reader: None,
+            crew: Vec::new(),
+            calm: false,
+            along: true,
+            ticked: Instant::now(),
+            hand: Instant::now(),
+            heard: false,
+            closed: Vec::new(),
+            press: None,
+            glide: None,
+        }
+    }
+
+    pub fn doc(&self) -> Option<&Doc> {
+        self.docs.get(self.active?)
+    }
+
+    pub fn doc_mut(&mut self) -> Option<&mut Doc> {
+        self.docs.get_mut(self.active?)
+    }
+
+    fn refresh(&mut self) {
+        (self.stale, self.panels_stale) = (true, true);
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+        self.refresh();
+    }
+
+    /// The part of the window the page shows in.
+    pub fn view(&self) -> Rect {
+        Rect::new(0.0, BAR, self.size.0.max(1.0), self.size.1.max(BAR + 1.0))
+    }
+
+    pub fn camera(&self) -> Camera {
+        let known = self.doc().and_then(|doc| doc.cameras.get(doc.at).copied().flatten());
+        known.unwrap_or(Camera { x: 0.0, y: 0.0, zoom: 1.0 })
+    }
+
+    pub fn set_camera(&mut self, camera: Camera) {
+        (self.stale, self.hand) = (true, Instant::now());
+        if (camera.zoom - self.camera().zoom).abs() > 1e-9 {
+            self.panels_stale = true;
+        }
+        if let Some(doc) = self.doc_mut() {
+            let at = doc.at;
+            doc.cameras[at] = Some(camera);
+        }
+    }
+
+    pub fn to_page(&self, x: f64, y: f64) -> Point {
+        let camera = self.camera();
+        Point::new((x - camera.x) / camera.zoom, (y - camera.y) / camera.zoom)
+    }
+
+    pub fn to_screen(&self, rect: Rect) -> Rect {
+        let camera = self.camera();
+        let at = |x: f64, y: f64| Point::new(x * camera.zoom + camera.x, y * camera.zoom + camera.y);
+        Rect::from_points(at(rect.x0, rect.y0), at(rect.x1, rect.y1))
+    }
+
+    /// The view without what the bar at the bottom covers.
+    fn clear(&self) -> Rect {
+        let view = self.view();
+        Rect { y1: (view.y1 - 44.0).max(view.y0 + 1.0), ..view }
+    }
+
+    fn fitted(&self, rect: Rect, most: f64) -> Camera {
+        let view = self.clear();
+        let margin = 64.0;
+        let across = (view.width() - margin * 2.0).max(40.0) / rect.width().max(1.0);
+        let down = (view.height() - margin * 2.0).max(40.0) / rect.height().max(1.0);
+        let zoom = across.min(down).clamp(0.02, most);
+        let center = view.center().to_vec2() - rect.center().to_vec2() * zoom;
+        Camera { x: center.x, y: center.y, zoom }
+    }
+
+    fn glide_to(&mut self, camera: Camera) {
+        if self.calm {
+            self.glide = None;
+            return self.set_camera(camera);
+        }
+        self.glide = Some((self.camera(), camera, Instant::now()));
+        self.stale = true;
+    }
+
+    /// Moves what is in motion; whether something still is.
+    pub fn animate(&mut self) -> bool {
+        if let Some((from, to, start)) = self.glide {
+            let t = (start.elapsed().as_secs_f64() / GLIDE.as_secs_f64()).min(1.0);
+            let eased = 1.0 - (1.0 - t).powi(4);
+            // Zoom is even in its logarithm; the point that stays put keeps the move straight.
+            let zoom = (from.zoom.ln() + (to.zoom.ln() - from.zoom.ln()) * eased).exp();
+            let share = if (to.zoom - from.zoom).abs() < 1e-9 { eased } else { (zoom - from.zoom) / (to.zoom - from.zoom) };
+            self.set_camera(Camera { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share, zoom });
+            if t >= 1.0 {
+                self.set_camera(to);
+                self.glide = None;
+            }
+        }
+        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > TOAST) {
+            self.toast = None;
+            self.refresh();
+        }
+        if self.crew.iter().any(|agent| agent.left(crew::handed(&self.crew, agent))) {
+            let left: Vec<bool> = self.crew.iter().map(|agent| agent.left(crew::handed(&self.crew, agent))).collect();
+            let mut left = left.into_iter();
+            self.crew.retain(|_| !left.next().unwrap_or(false));
+            self.refresh();
+        }
+        if !self.crew.is_empty() && self.ticked.elapsed() > Duration::from_secs(1) {
+            self.ticked = Instant::now();
+            self.refresh();
+        }
+        let working = self.coming() || self.lit();
+        self.stale |= working;
+        self.glide.is_some() || working
+    }
+
+    fn here(&self) -> impl Iterator<Item = &Agent> {
+        let page = self.doc().map(|doc| (doc.path.as_path(), doc.page.guid));
+        self.crew.iter().filter(move |agent| page == Some((agent.file.as_path(), agent.page)))
+    }
+
+    /// Whether an edit is on its way in, or an agent on its way somewhere.
+    fn coming(&self) -> bool {
+        self.doc().is_some_and(|doc| doc.motion.is_some()) || self.here().any(Agent::moving)
+    }
+
+    /// Whether lights run around the work of someone on this page.
+    fn lit(&self) -> bool {
+        !self.calm && self.here().any(Agent::busy)
+    }
+
+    /// The frames a second worth drawing: all there are for what the person moves and for edits,
+    /// half for the lights alone.
+    pub fn pace(&self) -> f32 {
+        let moving = self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming();
+        if moving || !self.lit() { 120.0 } else { 60.0 }
+    }
+
+    /// When the toast or an agent on screen should go, for a window that otherwise sleeps.
+    pub fn wake(&self) -> Option<Duration> {
+        let toast = self.toast.as_ref().map(|(_, since)| TOAST.saturating_sub(since.elapsed()));
+        let agents = self.crew.iter().map(|agent| agent.wake(crew::handed(&self.crew, agent)));
+        agents.chain(toast).min().map(|left| left + Duration::from_millis(10))
+    }
+
+    pub fn resized(&mut self, width: f64, height: f64, scale: f64) {
+        let same = self.size == (width, height);
+        (self.size, self.scale) = ((width, height), scale);
+        self.refresh();
+        // Whoever has not moved the view goes on seeing all of the page.
+        if let Some(whole) = self.doc().filter(|doc| !same && self.along && doc.cameras[doc.at].is_some()).and_then(Doc::whole) {
+            self.glide = None;
+            self.set_camera(self.fitted(whole, 1.0));
+        }
+    }
+
+    /// Opens a file in a tab, or keeps a folder as a workspace.
+    pub fn open(&mut self, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if path.is_dir() {
+            return match home::add(&path) {
+                Ok(name) => {
+                    self.act(Action::Home);
+                    self.say(format!("Workspace {name} added"));
+                }
+                Err(error) => self.say(format!("Could not add it: {error}")),
+            };
+        }
+        if let Some(at) = self.docs.iter().position(|doc| doc.path == path) {
+            return self.show_tab(at);
+        }
+        self.closed.retain(|closed| *closed != path);
+        match Doc::open(&path, &self.gpu) {
+            Ok(doc) => {
+                self.docs.push(doc);
+                self.recall(self.docs.len() - 1);
+                self.show_tab(self.docs.len() - 1);
+            }
+            Err(error) => self.say(format!("Could not open it: {error}")),
+        }
+    }
+
+    /// Hears again what was told of a file before it was open.
+    fn recall(&mut self, at: usize) {
+        let mut past = self.tail.as_ref().map(Tail::past).unwrap_or_default();
+        past.retain(|event| event.file == self.docs[at].path && event.age() < crew::STAY);
+        past.iter().for_each(|event| self.walk(at, event));
+    }
+
+    fn show_tab(&mut self, at: usize) {
+        self.active = Some(at);
+        self.along = true;
+        self.glide = None;
+        self.hover = None;
+        self.turn_to_work(at);
+        self.first_view();
+        self.refresh();
+    }
+
+    fn first_view(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        if doc.cameras[doc.at].is_none()
+            && let Some(whole) = doc.whole()
+        {
+            let camera = self.fitted(whole, 1.0);
+            self.set_camera(camera);
+        }
+    }
+
+    pub fn select(&mut self, node: Option<u32>) {
+        if let Some(doc) = self.doc_mut() {
+            doc.selection = node.into_iter().collect();
+            self.refresh();
+        }
+    }
+
+    /// Picks one more, or no longer.
+    fn toggle(&mut self, node: u32) {
+        if let Some(doc) = self.doc_mut() {
+            match doc.selection.iter().position(|&known| known == node) {
+                Some(at) => _ = doc.selection.remove(at),
+                None => doc.selection.push(node),
+            }
+            self.refresh();
+        }
+    }
+
+    /// The box being drawn, on screen.
+    pub fn marquee(&self) -> Option<Rect> {
+        self.press.as_ref().filter(|press| press.moved && !press.pan).map(|press| Rect::from_points(press.from, press.last))
+    }
+
+    pub fn act(&mut self, action: Action) {
+        self.refresh();
+        if !matches!(action, Action::PaletteRow(_) | Action::Nothing) {
+            self.palette = None;
+        }
+        match action {
+            Action::Nothing => {}
+            Action::Home => {
+                self.active = None;
+                self.look();
+            }
+            Action::Tab(at) => self.show_tab(at),
+            Action::CloseTab(at) => self.close(at),
+            Action::Ask => self.ask = true,
+            Action::Open(path) => self.open(&path),
+            Action::Page(page) => {
+                self.show_page(page);
+                self.first_view();
+            }
+            Action::Layer(node) => self.select(Some(node)),
+            Action::Reveal(guid) => self.reveal(guid),
+            Action::Find(scope) => self.palette = Some(Palette::new(self, scope)),
+            Action::PaletteRow(row) => {
+                if let Some(palette) = &mut self.palette {
+                    palette.at = row;
+                }
+                self.choose();
+            }
+            Action::CopyImage => self.copy_image(),
+            Action::CopyReference => self.copy_reference(),
+            Action::CopyCode => self.copy_code(),
+            Action::CopyPrompt => {
+                self.clip = self.doc().map(|doc| Clip::Text(prompt(&doc.path)));
+                self.say("Copied: paste it to your agent and say what you want");
+            }
+            Action::Workspace(name) => match home::create(&name) {
+                Ok(file) => {
+                    self.projects = home::projects();
+                    self.open(&file);
+                    self.say(format!("Workspace {name} is ready for your agent"));
+                }
+                Err(error) => self.say(error),
+            },
+            Action::ZoomIn => self.zoom_step(1.5),
+            Action::ZoomOut => self.zoom_step(1.0 / 1.5),
+            Action::ZoomFull => self.zoom_step(1.0 / self.camera().zoom),
+            Action::SelectAll => {
+                if let Some(doc) = self.doc_mut() {
+                    doc.selection = doc.page.children(NONE).filter(|&node| doc.page.nodes[node as usize].visible).collect();
+                }
+            }
+            Action::Export if self.doc().is_some_and(|doc| !doc.selection.is_empty()) => self.ask_folder = true,
+            Action::Export => self.say("Click a screen first; ⇧ click or drag a box for several"),
+            Action::Agent(at) => self.meet(at),
+            Action::Follow => {
+                self.along = !self.along;
+                if let (true, Some(at)) = (self.along, self.active) {
+                    self.turn_to_work(at);
+                    if let Some(rect) = self.doc().and_then(Doc::whole) {
+                        self.glide_to(self.fitted(rect, 1.0));
+                    }
+                }
+            }
+            Action::ZoomFit => {
+                self.along = true;
+                if let Some(rect) = self.doc().and_then(Doc::whole) {
+                    self.glide_to(self.fitted(rect, 1.0));
+                }
+            }
+            Action::ZoomSelection => {
+                if let Some(rect) = self.doc().and_then(Doc::selected) {
+                    self.glide_to(self.fitted(rect, 4.0));
+                }
+            }
+        }
+    }
+
+    fn close(&mut self, at: usize) {
+        self.closed.push(self.docs.remove(at).path);
+        self.hover = None;
+        self.active = match self.active {
+            _ if self.docs.is_empty() => None,
+            Some(active) if active > at || active == self.docs.len() => Some(active - 1),
+            active => active,
+        };
+        self.first_view();
+    }
+
+    fn show_page(&mut self, page: usize) {
+        let Some(at) = self.active else { return };
+        (self.glide, self.hover, self.press) = (None, None, None);
+        self.mark_hits.clear();
+        if let Err(error) = self.docs[at].show_page(page, &self.gpu) {
+            self.say(error.to_string());
+        }
+        self.place();
+    }
+
+    fn reveal(&mut self, guid: u64) {
+        let Some(at) = self.active else { return };
+        let Some(page) = self.docs[at].page_of(guid) else { return self.say("That layer is not on a page of this file") };
+        if page != self.docs[at].at {
+            self.show_page(page);
+        }
+        let doc = &self.docs[at];
+        let Some(node) = edit::locate(&doc.file, &doc.page, &guid.into()) else { return };
+        let camera = self.fitted(bounds(&doc.page, node), 1.0);
+        if doc.cameras[page].is_none() {
+            self.set_camera(camera);
+        } else {
+            self.glide_to(camera);
+        }
+        self.select(Some(node));
+    }
+
+    /// Copies what is picked as one picture: several layers as they lie on the page.
+    fn copy_image(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        let what = match doc.selection[..] {
+            [] => return self.say("Click a screen or a component first"),
+            [node] => doc.page.nodes[node as usize].name.clone(),
+            _ => format!("{} layers", doc.selection.len()),
+        };
+        let drawn = Sheet::new(&self.gpu, &doc.file, &doc.page, &doc.selection).and_then(|sheet| sheet.only(&doc.selection, COPY_SCALE));
+        let png = drawn.and_then(|mut pixels| crate::images::png(&mut pixels).ok_or_else(|| "ImageIO refused it".into()));
+        match png {
+            Ok(png) => {
+                self.clip = Some(Clip::Png(png));
+                self.say(format!("Copied {what} as PNG"));
+            }
+            Err(error) => self.say(format!("Could not copy it: {error}")),
+        }
+    }
+
+    /// Copies what is picked as React components with Tailwind classes.
+    fn copy_code(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        if doc.selection.is_empty() {
+            return self.say("Click a screen or a component first");
+        }
+        match doc.code() {
+            Ok(code) => {
+                self.say(format!("Copied {} lines of React", code.lines().count()));
+                self.clip = Some(Clip::Text(code));
+            }
+            Err(error) => self.say(format!("Could not turn it into code: {error}")),
+        }
+    }
+
+    /// Copies what an agent needs to find each layer: its name, id and file.
+    fn copy_reference(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        let text = doc.selection.iter().map(|&node| doc.reference(node)).collect::<Vec<_>>().join("\n");
+        match doc.selection.len() {
+            0 => return self.say("Click a screen or a component first"),
+            1 => self.say(format!("Copied {text}")),
+            count => self.say(format!("Copied {count} references")),
+        }
+        self.clip = Some(Clip::Text(text));
+    }
+
+    /// Saves a picture of each layer picked in a folder. One already there is not replaced.
+    pub fn export(&mut self, folder: &Path) {
+        let Some(doc) = self.doc() else { return };
+        let done = Sheet::new(&self.gpu, &doc.file, &doc.page, &doc.selection).and_then(|sheet| {
+            let mut made = Vec::new();
+            for &node in &doc.selection {
+                let name = doc.page.nodes[node as usize].name.replace(['/', ':'], "-");
+                let name = if name.trim_matches([' ', '.']).is_empty() { "Layer" } else { name.trim().trim_start_matches('.') };
+                let name: String = name.chars().take(100).collect();
+                let names = std::iter::once(format!("{name}.png")).chain((2..).map(|number| format!("{name} {number}.png")));
+                // Made at once, so the disk itself says which names it takes for the same.
+                let to = names.map(|name| folder.join(name)).find_map(|to| match std::fs::File::create_new(&to) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    made => Some(made.map(|_| to)),
+                });
+                let to = to.ok_or("no name is free")?.map_err(|error| error.to_string())?;
+                made.push((node, to));
+            }
+            // Drawing takes little; packing the pictures is what is worth sharing out. A few at a
+            // time, as each takes megabytes until it is packed.
+            let threads = std::thread::available_parallelism().map_or(4, usize::from);
+            let done = made.chunks(threads).try_for_each(|few| {
+                std::thread::scope(|scope| {
+                    let mut work = Vec::new();
+                    for (node, to) in few {
+                        let mut pixels = sheet.only(&[*node], COPY_SCALE)?;
+                        work.push(scope.spawn(move || shot::write(&mut pixels, to)));
+                    }
+                    work.into_iter().try_for_each(|work| work.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                })
+            });
+            if done.is_err() {
+                // Only a name was taken for those.
+                let empty = |to: &&PathBuf| std::fs::metadata(to).is_ok_and(|file| file.len() == 0);
+                made.iter().map(|(_, to)| to).filter(empty).for_each(|to| _ = std::fs::remove_file(to));
+            }
+            done
+        });
+        let name = folder.file_name().map_or_else(|| folder.display().to_string(), |name| name.to_string_lossy().into_owned());
+        match (done, doc.selection.len()) {
+            (Ok(()), 1) => self.say(format!("Exported 1 PNG to {name}")),
+            (Ok(()), count) => self.say(format!("Exported {count} PNGs to {name}")),
+            (Err(error), _) => self.say(format!("Could not export: {error}")),
+        }
+    }
+
+    /// Looks for the designs of the start screen again, away from the frame where there is a reader.
+    fn look(&mut self) {
+        match &mut self.reader {
+            Some(reader) => reader.look(),
+            None => self.projects = home::projects(),
+        }
+        self.refresh();
+    }
+
+    /// Takes in what other programs wrote. What was picked and in view stays so.
+    pub fn follow(&mut self) {
+        let mut events = self.tail.as_mut().map(Tail::news).unwrap_or_default();
+        // What was told before the window opened counts for who is where, while it is recent.
+        events.retain(|event| event.age() < crew::STAY);
+        if self.active.is_none() {
+            self.look();
+        }
+        if let Some(projects) = self.reader.as_mut().and_then(Reader::projects) {
+            self.projects = projects;
+            self.refresh();
+        }
+        events.iter().filter(|event| event.age() < RECENT).for_each(|event| self.welcome(&event.file));
+        self.told.extend(events);
+        let mut done = self.reader.as_mut().map(Reader::take).unwrap_or_default();
+        for at in 0..self.docs.len() {
+            let (path, page) = (self.docs[at].path.clone(), self.docs[at].page.guid);
+            let mut fresh = done.iter().position(|done| done.path == path).map(|at| done.swap_remove(at));
+            if self.docs[at].gone == path.exists() {
+                self.docs[at].gone ^= true;
+                self.refresh();
+            }
+            if self.docs[at].gone {
+                // Nobody works on what is not there.
+                self.crew.retain(|agent| agent.file != path);
+                self.told.retain(|event| event.file != path);
+                continue;
+            }
+            if fresh.is_none() && self.docs[at].file.changed_on_disk() {
+                match &mut self.reader {
+                    Some(reader) => reader.ask(&path, page),
+                    None => fresh = Some(Done { since: live::now(), read: Read::new(&path, Some(page)), path: path.clone() }),
+                }
+            }
+            // What agents tell waits for the version it is about.
+            if self.reader.as_ref().is_some_and(|reader| reader.busy(&path)) {
+                continue;
+            }
+            let failed = fresh.as_ref().is_some_and(|fresh| fresh.read.is_err());
+            self.take_in(at, fresh);
+            if failed || self.reader.is_none() {
+                continue;
+            }
+            if self.docs[at].file.changed_on_disk() {
+                // It changed again while it was read.
+                self.reader.as_mut().into_iter().for_each(|reader| reader.ask(&path, page));
+            } else if self.told.iter().any(|event| event.file == path) {
+                // Told while it was read, of the version that is here now.
+                self.take_in(at, None);
+            }
+        }
+        // Files that are not open are heard of again when they are.
+        self.told.retain(|event| self.docs.iter().any(|doc| doc.path == event.file));
+        if !std::mem::replace(&mut self.heard, true)
+            && let Some(at) = self.active
+        {
+            self.turn_to_work(at);
+        }
+        // A page that was empty until now has had no view.
+        self.first_view();
+    }
+
+    /// Shows a new version of a file, if there is one, and what was told about it.
+    fn take_in(&mut self, at: usize, fresh: Option<Done>) {
+        let since = fresh.as_ref().map(|fresh| fresh.since);
+        let path = &self.docs[at].path;
+        let mine = |event: &Event| event.file == *path && since.is_none_or(|since| event.when <= since);
+        let (told, later): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.told).into_iter().partition(mine);
+        self.told = later;
+        let mut starts: HashMap<u64, f32> = HashMap::new();
+        for (layer, start) in told.iter().filter(|event| event.age() < RECENT).flat_map(|event| crew::walk(&event.layers)) {
+            starts.entry(layer).and_modify(|known| *known = known.min(start)).or_insert(start);
+        }
+        let active = self.active == Some(at);
+        if let Some(fresh) = fresh {
+            if active {
+                self.hover = None;
+            }
+            // What nobody sees need not move.
+            let moves = (active && !self.calm).then_some(&starts);
+            // They name the layers of the version before.
+            self.mark_hits.clear();
+            match fresh.read.and_then(|read| self.docs[at].accept(read, &self.gpu, moves)) {
+                Ok(()) => {
+                    // The trouble with the version before is over.
+                    self.toast.take_if(|(text, _)| text.starts_with(UNREAD));
+                    self.refresh();
+                }
+                Err(error) => self.say(format!("{UNREAD}: {error}")),
+            }
+        }
+        if active && self.along && !starts.is_empty() {
+            self.turn_to(at, &told, &starts);
+        }
+        told.iter().for_each(|event| self.walk(at, event));
+        self.settle(at);
+        if active && self.along && !told.is_empty() {
+            // One may have come to an area on another page, with nothing drawn yet.
+            let given = told.iter().any(|event| event.area.is_some());
+            if !self.here().any(|agent| agent.busy() && (agent.area.is_some() || !given)) {
+                self.turn_to_work(at);
+            }
+            self.go_along(at);
+        }
+        self.place();
+    }
+
+    /// Lets go of the agents whose page or area went away, and of the places that did.
+    fn settle(&mut self, at: usize) {
+        let (doc, before) = (&self.docs[at], self.crew.len());
+        self.crew.retain(|agent| agent.file != doc.path || doc.holds(agent.page, agent.area.as_deref()));
+        let mut changed = self.crew.len() != before;
+        for agent in self.crew.iter_mut().filter(|agent| agent.file == doc.path) {
+            if agent.board.is_some_and(|board| doc.page_of(board).is_none()) {
+                changed = true;
+                // It has none until its next edit.
+                (agent.board, agent.placed) = (None, 0);
+                agent.title.clear();
+            }
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
+    /// Opens a design an agent has begun on: in front of the start screen, else in a tab behind.
+    fn welcome(&mut self, path: &Path) {
+        if self.docs.iter().any(|doc| doc.path == path) || self.closed.iter().any(|closed| closed == path) {
+            return;
+        }
+        if self.docs.len() >= 12 {
+            // Said once: it can be opened like any other.
+            self.closed.push(path.to_path_buf());
+            return self.say(format!("An agent works on {} too: close a tab, then ⌘K finds it", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
+        let Ok(doc) = Doc::open(path, &self.gpu) else { return };
+        self.docs.push(doc);
+        self.recall(self.docs.len() - 1);
+        if self.active.is_none() && self.palette.is_none() {
+            self.show_tab(self.docs.len() - 1);
+        }
+        self.refresh();
+    }
+
+    /// Turns to the page with the latest work on it, if there is any.
+    fn turn_to_work(&mut self, at: usize) {
+        let doc = &self.docs[at];
+        let latest = self.crew.iter().filter(|agent| agent.file == doc.path && agent.page != 0).max_by_key(|agent| agent.seen);
+        let page = latest.and_then(|agent| (0..doc.cameras.len()).find(|&page| doc.page_guid(page) == Some(agent.page)));
+        if let Some(page) = page.filter(|&page| page != doc.at) {
+            self.show_page(page);
+            self.first_view();
+        }
+    }
+
+    /// Turns to the page being worked on, unless somebody works on the one shown.
+    fn turn_to(&mut self, at: usize, told: &[Event], starts: &HashMap<u64, f32>) {
+        let doc = &self.docs[at];
+        // Whoever gives out areas is done where it was.
+        let given = told.iter().any(|event| event.area.is_some());
+        let stays = |agent: &Agent| agent.age() < 6.0 && (agent.area.is_some() || !given) && !told.iter().any(|event| agent.is(event));
+        let busy = |agent: &Agent| agent.file == doc.path && agent.page == doc.page.guid && stays(agent);
+        let mut pages: HashMap<usize, usize> = HashMap::new();
+        for page in starts.keys().filter_map(|&layer| doc.page_of(layer)) {
+            *pages.entry(page).or_default() += 1;
+        }
+        let Some((&page, _)) = pages.iter().max_by_key(|&(&page, &count)| (count, std::cmp::Reverse(page))) else { return };
+        if pages.contains_key(&doc.at) || self.crew.iter().any(busy) {
+            return;
+        }
+        self.show_page(page);
+        self.first_view();
+        if !self.calm {
+            self.docs[at].enter(starts);
+        }
+        self.refresh();
+    }
+
+    /// Sends an agent's cursor over the layers of its edit.
+    fn walk(&mut self, at: usize, event: &Event) {
+        let doc = &self.docs[at];
+        let view = self.view().center();
+        let start = if self.active == Some(at) { self.to_page(view.x, view.y) } else { Point::ZERO };
+        let find = |guid: u64| edit::locate(&doc.file, &doc.page, &guid.into());
+        let area = event.area.as_deref().and_then(select::parse_id);
+        let area_node = area.and_then(find);
+        let touched = crew::walk(&event.layers);
+        // On a layer, near its end: where a hand that draws it would let go.
+        let on = |node: u32| {
+            let rect = bounds(&doc.page, node);
+            Point::new(rect.x0 + rect.width() * 0.72, rect.y0 + rect.height() * 0.62)
+        };
+        let mut stops: Vec<(f32, Point)> = touched.iter().filter_map(|&(layer, start)| Some((start, on(find(layer)?)))).collect();
+        if stops.is_empty() && event.layers.is_empty() {
+            // It came to read: it waits at the head of its area.
+            stops.extend(area_node.map(|node| (0.5, head(bounds(&doc.page, node)))));
+        }
+        // It may be on a page that is not on screen.
+        let board = area.or_else(|| touched.iter().rev().find_map(|(layer, _)| doc.board_of(*layer)));
+        let title = board.and_then(|board| doc.name(board));
+        let page = area.into_iter().chain(touched.iter().map(|(layer, _)| *layer)).find_map(|layer| doc.page_of(layer)).and_then(|page| doc.page_guid(page));
+        let here = doc.page.guid;
+        if event.area.is_none() {
+            // Someone who keeps to no area took over one that nobody works on.
+            self.crew.retain(|agent| agent.area.is_none() || agent.works() || agent.board != board || agent.file != event.file);
+        }
+        let agent = crew::find(&mut self.crew, event, start);
+        if board.is_some() {
+            (agent.board, agent.title) = (board, title.unwrap_or_default());
+        }
+        agent.hear(event);
+        agent.page = page.unwrap_or(if agent.page == 0 { here } else { agent.page });
+        if event.age() < RECENT {
+            agent.touched = touched;
+        }
+        if !stops.is_empty() {
+            agent.placed = here;
+        }
+        agent.go(stops, self.calm);
+        self.refresh();
+    }
+
+    /// Puts the cursors that came to this page while another was shown at the head of their boards.
+    fn place(&mut self) {
+        let Some(doc) = self.active.map(|at| &self.docs[at]) else { return };
+        let here = doc.page.guid;
+        for agent in self.crew.iter_mut().filter(|agent| agent.file == doc.path && agent.page == here && agent.placed != here) {
+            if let Some(node) = agent.board.and_then(|board| edit::locate(&doc.file, &doc.page, &board.into())) {
+                agent.go([(0.0, head(bounds(&doc.page, node)))], true);
+                agent.touched.clear();
+                agent.placed = here;
+            }
+        }
+    }
+
+    /// Keeps the work in view: the whole page once something of it falls outside.
+    fn go_along(&mut self, at: usize) {
+        let doc = &self.docs[at];
+        let (Some(whole), Some(_)) = (doc.whole(), doc.cameras[doc.at]) else { return };
+        let mine = |agent: &&Agent| agent.file == doc.path && agent.page == doc.page.guid;
+        let touched = self.crew.iter().filter(mine).flat_map(|agent| agent.touched.iter());
+        let nodes = touched.filter_map(|(layer, _)| edit::locate(&doc.file, &doc.page, &(*layer).into()));
+        let Some(work) = nodes.map(|node| bounds(&doc.page, node)).reduce(|a, b| a.union(b)) else { return };
+        let (shown, view) = (self.to_screen(work), self.clear());
+        let inside = shown.x0 >= view.x0 && shown.y0 >= view.y0 && shown.x1 <= view.x1 && shown.y1 <= view.y1;
+        if !inside {
+            self.glide_to(self.fitted(whole, 1.0));
+        }
+    }
+
+    /// Shows what an agent works on.
+    fn meet(&mut self, at: usize) {
+        let Some(agent) = self.crew.get(at) else { return };
+        let (page, spot) = (agent.page, agent.at());
+        let area = agent.board;
+        let Some(tab) = self.docs.iter().position(|doc| doc.path == agent.file) else { return };
+        if self.active != Some(tab) {
+            self.show_tab(tab);
+        }
+        let index = &self.docs[tab].file.doc.index;
+        if let Some(page) = index.pages.iter().position(|&record| index.records[record].guid == page).filter(|page| *page != self.docs[tab].at) {
+            self.show_page(page);
+            self.first_view();
+        }
+        let doc = &self.docs[tab];
+        let node = area.and_then(|area| edit::locate(&doc.file, &doc.page, &area.into()));
+        let rect = node.map_or_else(|| Rect::from_center_size(spot, (900.0, 600.0)), |node| bounds(&doc.page, node));
+        let camera = self.fitted(rect, 1.0);
+        self.along = false;
+        self.glide_to(camera);
+    }
+
+    fn zoom_step(&mut self, factor: f64) {
+        self.along = false;
+        let center = self.view().center();
+        let camera = self.glide.map_or_else(|| self.camera(), |(_, to, _)| to);
+        self.glide_to(zoomed(camera, factor, center.x, center.y));
+    }
+
+    /// Where the search field's text goes.
+    pub fn palette_input(&self) -> Box4 {
+        let x = (self.size.0 as f32 - 560.0) / 2.0;
+        [x + 44.0, 118.0, x + 540.0, 142.0]
+    }
+
+    /// Does what the chosen row of the search says.
+    fn choose(&mut self) {
+        self.refresh();
+        if let Some(action) = self.palette.take().and_then(Palette::chosen) {
+            self.act(action);
+        }
+    }
+
+    /// The search field's text changed.
+    pub fn typed(&mut self, value: &str) {
+        if let Some(palette) = &mut self.palette {
+            palette.filter(value);
+            self.refresh();
+        }
+    }
+
+    pub fn panning(&self) -> bool {
+        self.space || self.press.as_ref().is_some_and(|press| press.pan)
+    }
+
+    /// Whether the pointer is over something a click acts on.
+    pub fn pointing(&self) -> bool {
+        self.hover.is_some() || hit(&self.hits, self.mouse).is_some() || hit(&self.mark_hits, self.mouse).is_some()
+    }
+
+    /// Two fingers on the trackpad, or a wheel.
+    pub fn wheel(&mut self, dx: f64, dy: f64, zoom: bool) {
+        if self.palette.is_some() {
+            return;
+        }
+        if self.active.is_none() {
+            self.scroll = (self.scroll - dy).max(0.0);
+            return self.refresh();
+        }
+        if zoom {
+            return self.pinch((dy * 0.01).exp());
+        }
+        (self.glide, self.along) = (None, false);
+        let camera = self.camera();
+        self.set_camera(Camera { x: camera.x + dx, y: camera.y + dy, ..camera });
+    }
+
+    pub fn pinch(&mut self, factor: f64) {
+        (self.glide, self.along) = (None, false);
+        let (x, y) = self.mouse;
+        self.set_camera(zoomed(self.camera(), factor, x, y));
+    }
+
+    pub fn mouse_down(&mut self, x: f64, y: f64, clicks: isize, mods: Mods) {
+        self.mouse = (x, y);
+        self.glide = None;
+        let over = |hits: &[(Box4, Action)]| hit(hits, (x, y)).map(|at| hits[at].1.clone());
+        // The search covers the page, so nothing on the page answers while it is open.
+        let marks = if self.palette.is_none() { over(&self.mark_hits) } else { None };
+        let panel = over(&self.hits);
+        if let (true, None, Some(Action::Layer(node))) = (mods.shift, &panel, &marks) {
+            return self.toggle(*node);
+        }
+        if let Some(action) = panel.or(marks.filter(|_| !self.space)) {
+            return self.act(action);
+        }
+        if self.palette.take().is_some() {
+            return self.refresh();
+        }
+        if self.active.is_some() {
+            let from = Point::new(x, y);
+            let kept = self.doc().filter(|_| mods.shift).map(Doc::targets);
+            self.press = Some(Press { from, last: from, clicks, moved: false, pan: self.space, kept });
+        }
+    }
+
+    pub fn mouse_moved(&mut self, x: f64, y: f64) {
+        self.hand = Instant::now();
+        let before = std::mem::replace(&mut self.mouse, (x, y));
+        let over = hit(&self.hits, (x, y));
+        if over != hit(&self.hits, before) {
+            self.refresh();
+        }
+        if hit(&self.mark_hits, (x, y)) != hit(&self.mark_hits, before) {
+            self.stale = true;
+        }
+        let free = over.is_none() && self.palette.is_none() && self.view().contains((x, y));
+        let label = hit(&self.mark_hits, (x, y)).map(|at| &self.mark_hits[at].1);
+        let hover = match label {
+            _ if !free => None,
+            Some(Action::Layer(node)) => Some(*node),
+            Some(_) => None,
+            None => self.doc().and_then(|doc| doc.pick(self.to_page(x, y), false)),
+        };
+        if hover != self.hover {
+            (self.hover, self.stale) = (hover, true);
+        }
+    }
+
+    pub fn mouse_dragged(&mut self, x: f64, y: f64) {
+        self.mouse = (x, y);
+        let camera = self.camera();
+        let Some(press) = &mut self.press else { return };
+        let to = Point::new(x, y);
+        press.moved |= (to - press.from).hypot() > 3.0;
+        if !press.moved {
+            return;
+        }
+        let by = to - std::mem::replace(&mut press.last, to);
+        if press.pan {
+            self.along = false;
+            return self.set_camera(Camera { x: camera.x + by.x, y: camera.y + by.y, ..camera });
+        }
+        let (from, kept) = (press.from, press.kept.clone().unwrap_or_default());
+        let (from, to) = (self.to_page(from.x, from.y), self.to_page(to.x, to.y));
+        if let Some(doc) = self.doc_mut() {
+            let mut picked = doc.found(&kept);
+            let boxed = doc.boxed(from, Rect::from_points(from, to));
+            picked.extend(boxed.into_iter().filter(|node| !picked.contains(node)).collect::<Vec<_>>());
+            doc.selection = picked;
+        }
+        (self.hover, self.stale) = (None, true);
+    }
+
+    pub fn mouse_up(&mut self) {
+        self.stale = true;
+        let Some(press) = self.press.take().filter(|press| !press.moved && !press.pan) else { return };
+        let deeper = press.clicks > 1;
+        let point = self.to_page(press.from.x, press.from.y);
+        let Some(doc) = self.doc() else { return };
+        let picked = doc.pick(point, deeper);
+        // A second click where there is nothing further in brings the layer close.
+        if let (Some(node), Some(_)) = (picked, &press.kept) {
+            return self.toggle(node);
+        }
+        if press.kept.is_some() {
+            return;
+        }
+        if deeper && picked.is_some_and(|node| doc.selection == [node]) {
+            return self.act(Action::ZoomSelection);
+        }
+        self.select(picked);
+    }
+
+    /// Whether the key did something.
+    pub fn key(&mut self, key: Key, mods: Mods) -> bool {
+        if let Some(palette) = &mut self.palette {
+            match key {
+                Key::Up | Key::Down => palette.step(key == Key::Down),
+                Key::Enter => self.choose(),
+                Key::Escape => self.palette = None,
+                Key::Char(_) => return false,
+            }
+            self.refresh();
+            return true;
+        }
+        let action = match (key, mods.command) {
+            (Key::Char(letter), true) => match letter.to_ascii_lowercase() {
+                'c' if mods.shift => Action::CopyReference,
+                'c' if mods.option => Action::CopyCode,
+                'c' => Action::CopyImage,
+                'a' => Action::SelectAll,
+                'e' => Action::Export,
+                'k' | 'p' | 'f' => Action::Find(Scope::All),
+                'o' => Action::Ask,
+                '0' => Action::ZoomFull,
+                '=' | '+' => Action::ZoomIn,
+                '-' => Action::ZoomOut,
+                // With no tab left ⌘W is the window's.
+                'w' => match self.active {
+                    Some(at) => Action::CloseTab(at),
+                    None => return false,
+                },
+                digit @ '1'..='9' => match digit as usize - '1' as usize {
+                    at if at < self.docs.len() => Action::Tab(at),
+                    _ => return true,
+                },
+                _ => return false,
+            },
+            (Key::Char('/'), _) => Action::Find(Scope::All),
+            (Key::Char('!'), _) => Action::ZoomFit,
+            (Key::Char('@'), _) | (Key::Enter, _) => Action::ZoomSelection,
+            (Key::Escape, _) => {
+                self.select(None);
+                return true;
+            }
+            _ => return false,
+        };
+        self.act(action);
+        true
+    }
+}
+
+/// What starts an agent on a file, in Claude Code, Codex or any other with the skill.
+pub fn prompt(file: &Path) -> String {
+    format!("Use the fastpencil skill on \"{}\" and design ", file.display())
+}
+
+fn zoomed(camera: Camera, factor: f64, x: f64, y: f64) -> Camera {
+    let zoom = (camera.zoom * factor).clamp(0.01, 256.0);
+    let ratio = zoom / camera.zoom;
+    Camera { x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio, zoom }
+}
+
+/// Where a cursor waits on a board.
+fn head(board: Rect) -> Point {
+    let inset = board.height().min(board.width()) * 0.12;
+    Point::new(board.x0 + board.width() * 0.12, board.y0 + inset)
+}
+
+#[cfg(test)]
+mod tests;
