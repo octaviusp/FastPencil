@@ -42,7 +42,8 @@ section { padding-block: clamp(72px, 7vw, 112px); }
 /* The scene, and what is said over it */
 .hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: min(100svh, 1100px); overflow: hidden; }
 .land, .pencil { position: absolute; z-index: -1; inset: 0; }
-.pencil { animation: arrive 1100ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.land { z-index: -2; }
+.pencil { height: min(100%, 62vw); margin-block: auto; animation: arrive 1100ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 @keyframes arrive { from { translate: 22% -26%; opacity: 0; } }
 nav { display: flex; align-items: center; gap: 32px; padding-block: 28px; font-size: 15px; }
 .wordmark { width: clamp(180px, 20vw, 282px); aspect-ratio: 9.4; margin-right: auto; }
@@ -114,33 +115,57 @@ footer p { font-size: 15px; }
   .ways { flex-direction: column; align-items: flex-start; }
 }
 
-/* On a narrow page the pencil draws above the words, not behind them */
 @media (max-width: 1060px) {
-  nav { gap: 20px; padding-block: 18px; }
+  nav { gap: 24px; padding-block: 18px; }
+  .copy { padding-block: 24px; }
+  .copy p { width: min(400px, 100%); }
+  .copy .line { max-width: 392px; }
+  .three { gap: 24px; }
+  .figures strong { font-size: clamp(40px, 5.6vw, 52px); }
+}
+
+/* No room for the pencil beside the words: it takes what the screen has left above them, whole */
+@media (max-width: 819px), (max-width: 1060px) and (max-aspect-ratio: 1/1) {
+  nav { order: -2; }
+  .pencil { --fit: 1; order: -1; position: relative; flex: 1; height: auto; min-height: 210px; margin: 0 calc(-1 * var(--side)); }
+  .land { top: 20%; }
+  .copy { margin-block: 0; padding-block: 20px 0; }
+  .copy p { width: min(460px, 100%); margin-block: 16px 22px; }
+  .copy .line { max-width: none; }
+  .facts { padding-block: 20px 28px; }
+}
+
+@media (max-width: 760px) {
   .jump { display: none; }
-  .hero { min-height: 0; }
-  .pencil { inset: 40px 0 auto; height: 88vw; max-height: 620px; }
-  .land { top: 24vw; }
-  .copy { margin-block: 0; padding-block: min(78vw, 540px) 16px; }
   .three, .two { grid-template-columns: 1fr; }
-  .three { gap: 28px; }
   .figures p { display: grid; grid-template-columns: minmax(130px, 34%) 1fr; align-items: center; max-width: none; }
-  .figures strong { margin: 0; }
-  footer h2 { padding-top: 44vw; }
+  .figures strong { margin: 0; font-size: 52px; }
+  th, td { padding: 14px 12px 14px 0; font-size: 15px; }
+  tr > :first-child { width: 28%; }
+}
+
+/* On a phone the name of a row goes above its three answers, still side by side */
+@media (max-width: 560px) {
+  .ways > * { width: 100%; }
+  .get { justify-content: center; }
+  .line { padding-left: 14px; gap: 10px; }
+  .line code, .line b { font-size: 12.5px; }
+  tr { display: grid; grid-template-columns: repeat(3, 1fr); column-gap: 12px; }
+  tr > :first-child { width: auto; }
+  thead td { display: none; }
+  th, td { padding: 0 0 14px; font-size: 14px; line-height: 1.4; }
+  tbody th { grid-column: 1 / -1; padding: 14px 0 4px; font-size: 13px; color: #8b9189; }
+  footer h2 { padding-top: 40vw; }
   .seeds { width: 100%; }
 }
 
-/* A table of four columns does not fit a phone: a block for each row instead */
-@media (max-width: 680px) {
-  .ways > * { width: 100%; }
-  .get { justify-content: center; }
-  thead { position: absolute; clip-path: inset(50%); }
-  tbody tr { display: grid; grid-template-columns: 104px 1fr; padding-block: 16px; }
-  tbody th { grid-column: 1 / -1; width: auto; padding: 0 0 6px; color: var(--bone); font-weight: 600; }
-  tbody td { display: contents; }
-  tbody td::before { content: attr(data-of); color: #8b9189; }
-  .line { padding-left: 14px; gap: 10px; }
-  .line code, .line b { font-size: 12.5px; }
+/* A phone on its side */
+@media (min-width: 640px) and (max-height: 480px) {
+  nav { padding-block: 12px; }
+  h1 { font-size: 44px; }
+  .copy { padding-block: 0; }
+  .copy p { margin-block: 12px 16px; font-size: 16px; }
+  .facts { padding-block: 20px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

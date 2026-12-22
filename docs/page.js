@@ -1,4 +1,5 @@
 // The programs and the runtime are what `fastpencil export --to html` writes for the design of this page.
+// Only `fit` was added by hand: it lays the pencil in whatever room a narrow screen has left.
 /** Functions that the programs share. */
 const glsl = {
   hash: `float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }`,
@@ -553,6 +554,7 @@ function watch() {
       const [w, h] = [layer.canvas.clientWidth, layer.canvas.clientHeight]
       const dense = Math.min(devicePixelRatio, Number(layer.canvas.dataset.dense ?? 2))
       layer.size = [w, h]
+      if (layer.look.fit) layer.numbers = numbers(layer.look, layer.look.fit(layer.canvas, layer.size))
       layer.canvas.width = Math.min(Math.round(w * dense), LIMIT)
       layer.canvas.height = Math.min(Math.round(h * dense), LIMIT)
       layer.corners = layer.mask = undefined
@@ -567,13 +569,37 @@ function watch() {
   new MutationObserver(restyle).observe(document.documentElement, { attributes: true, subtree: true, attributeFilter: ['data-theme'] })
 }
 
+/** What a program's numbers are here: those given now, those of the design, or the usual. */
+function numbers(look, now = {}) {
+  return Array.from(look.program.matchAll(NUMBER), ([, name, usual]) => [name, now[name] ?? look.numbers?.[name] ?? parseFloat(usual)])
+}
+
+/** The numbers that lay the whole pencil from corner to corner of its box, for where the style asks with `--fit`. */
+function fit(canvas, [w, h]) {
+  if (!Number(getComputedStyle(canvas).getPropertyValue('--fit'))) return {}
+  // In units of the program: from the tip to the middle, from end to end, and how thick.
+  const [tip, long, thick] = [2.62, 5.3, 0.94]
+  const lean = Math.min(Math.max(Math.atan2(h, w), 0.3), 0.72)
+  const [across, down] = [Math.cos(lean), Math.sin(lean)]
+  const unit = Math.min((h - 8) / (long * down + thick * across / 2), (w * 1.06) / (long * across))
+  const left = Math.max((w * 1.04 - long * across * unit) / 2, w * 0.05)
+  const low = (h + long * down * unit) / 2
+  return {
+    zoom: (3.3 * unit) / h,
+    angle: Math.PI - lean,
+    grain: Math.min(Math.max(unit / 200, 0.5), 1),
+    px: (left + tip * across * unit) / w - 0.5,
+    py: (Math.min(low, h - 4) - tip * down * unit) / h - 0.5,
+  }
+}
+
 /** Paints a canvas for as long as it is there; the function returned lets go of it. */
 function paint(canvas, look) {
   const host = canvas.parentElement
   const layer = {
     canvas,
     look,
-    numbers: Array.from(look.program.matchAll(NUMBER), ([, name, usual]) => [name, look.numbers?.[name] ?? parseFloat(usual)]),
+    numbers: numbers(look),
     timed: /\b(time|iTime|iFrame|iTimeDelta)\b/.test(look.program),
     size: [1, 1],
     mouse: [0.5, 0.5],
@@ -611,7 +637,7 @@ function paint(canvas, look) {
 const programs = { icon, land, pencil, sign, wordmark, race, sow }
 for (const canvas of document.querySelectorAll('canvas[data-shader]')) {
   const look = JSON.parse(canvas.dataset.shader)
-  paint(canvas, { ...look, program: programs[look.program] })
+  paint(canvas, { ...look, program: programs[look.program], fit: look.program === 'pencil' && fit })
 }
 
 for (const button of document.querySelectorAll('[data-copy]')) {
