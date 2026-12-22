@@ -1,18 +1,18 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fastpencil",
-  "version": "1.0.0",
-  "description": "Design expertise for FastPencil and .fig files: workspaces, parallel subagents, reusable components, layout, typography, color, accessibility, motion and web performance.",
+  "version": "1.1.0",
+  "description": "Design expertise for FastPencil and .fig files: workspaces, parallel subagents, reusable components, gradients, shaders, motion, layout, typography, color, accessibility, Tailwind 4 and web performance.",
   "author": { "name": "octaviusp" },
   "license": "MIT",
   "repository": "https://github.com/octaviusp/FastPencil",
-  "keywords": ["fastpencil", "openpencil", "fig", "design-system", "accessibility", "motion"],
+  "keywords": ["fastpencil", "openpencil", "fig", "design-system", "accessibility", "motion", "shaders", "gradients", "tailwind"],
   "extensions": { "com.openai": { "interface": {
     "displayName": "FastPencil",
     "developerName": "octaviusp",
     "category": "Design",
     "shortDescription": "Design and review .fig files with FastPencil.",
-    "longDescription": "Drive FastPencil from your agent: reuse components, edit in atomic batches, verify with rendered shots, generate code, and run interface, accessibility, motion and research workflows.",
+    "longDescription": "Drive FastPencil from your agent: reuse components, edit in atomic batches, verify with rendered shots, design gradients, shaders and motion, generate React or Tailwind, and run interface, accessibility, motion and research workflows.",
     "defaultPrompt": [
       "Inspect my .fig file without editing it and list reuse opportunities.",
       "Review this screen for accessibility and layout problems.",

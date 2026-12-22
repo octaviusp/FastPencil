@@ -27,7 +27,7 @@ END
 fastpencil -f fx.fig edit -o /tmp/moves.png --film 6 - <<'END'
 new frame "Moves" in "Page 1" y=440 w=960 h=400 layout=column gap=24 padding=48 fill=#07060F enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
 new text "Head" in "Moves" text="It moves" fontSize=48 fontWeight=700 fill=#FFFFFF
-new frame "Go" in "Moves" layout=row gap=8 padding="14 24" align=center radius=999 fill=#7C3AED hover="y=-2 fill=#8B5CF6 shadow=0_16_40_#7C3AED99 250ms spring" press="scale=0.97 80ms"
+new frame "Go" in "Moves" layout=row gap=8 padding="14 24" align=center radius=999 fill=#7C3AED hover="y=-2 fill=#8B5CF6 shadow=0_16_40_#7C3AED99 250ms spring" press="scale=0.96 80ms"
 new text "Label" in "Go" text="Continue" fontSize=15 fontWeight=600 fill=#FFFFFF
 new text "Arrow" in "Go" text="→" fontSize=15 fill=#FFFFFF hover="x=4 200ms out group"
 new frame "Tilt" in "Moves" w=280 h=120 radius=20 fill="linear 135 #1E1B4B #312E81" hover="tilt=10 scale=1.02 300ms spring"
@@ -39,7 +39,7 @@ fastpencil -f fx.fig shot "Go" -o /tmp/lift.png --hover "Go" --film 6
 
 | When | Time and curve |
 | --- | --- |
-| Press | 60 to 100 ms, `scale=0.97` |
+| Press | 60 to 100 ms, `scale=0.96` |
 | Hover | 150 to 250 ms, `out`, or `spring` for what lifts |
 | Enter | 300 to 700 ms, `out`; `stagger` 40 to 90 ms, 8 children at most |
 | Loop | slow and small, and never on what is read |
@@ -62,12 +62,24 @@ END
 
 | For | Try |
 | --- | --- |
-| The background of a hero | `aurora` `mesh` `waves` `liquid` `beams` `stars` |
-| A surface | `glass` `frost` `holographic` `grain` `caustics` |
-| An edge or a call to act | `border-beam` `shine` `orb` |
-| A filter over a layer and all in it | `ripple` `lens` `chromatic` `glitch` `pixelate` `halftone` `dither` `wobble` |
+| The background of a hero | `aurora` `mesh` `waves` `liquid` `beams` `stars` `grain` `smoke` |
+| A bold one, with little text | `plasma` `fire` `metaballs` `caustics` `matrix` |
+| A quiet pattern that lights up near the pointer | `dots` `grid` |
+| Glass over something | `glass` `frost` `lens` |
+| A card, an edge, a call to act | `holographic` `border-beam` `shine` `orb` |
+| A filter over a layer and all in it | `ripple` `chromatic` `glitch` `pixelate` `halftone` `dither` `wobble` |
 
 - The first color is the ground: a dark one for a dark screen. Behind text, slow it down (`speed=0.4`).
 - Your own is `vec4 paint(vec2 uv)` in GLSL, with `time size mouse hover press`, `ramp`, `noise`, `fbm`, `content(uv)` for the layer itself and `behind(uv, blur)` for what is under it. A Shadertoy program works as it is. Its colors and numbers go after it. A long one goes in a file: `shader="my.glsl #7C3AED"`.
 - It is compiled before the design is saved. A mistake names its line and changes nothing.
-- `hover` in the program goes from 0 to 1 as the pointer comes: use it to wake the effect up.
+- `hover` in the program goes from 0 to 1 as the pointer comes: use it to wake the effect up. `shine`, `ripple`, `pixelate`, `chromatic` and `wobble` rest until then: look at them with `--hover` or `--press`.
+
+## In code
+
+`export` writes linear gradients, glass, blur and shadows. **It leaves out** `hover`, `press`, `enter`, `loop`, shaders (a gray box stands in), blend modes, gradients on text and strokes, and where a radial or conic one starts. Say so, and write them by hand from the design's own values, which `fastpencil show "Go"` prints:
+
+- `hover` and `press`: `:hover` and `:active`, with a `transition` that names each property.
+- `enter` and `loop`: `@keyframes`; the stagger is an `animation-delay` for each child.
+- Text with a gradient: `background-clip: text` and a transparent color. A blend: `mix-blend-mode`.
+- A shader: the program that `fastpencil shaders <name>` prints, on a WebGL2 canvas. Or a still: export the layer `--to png`.
+- All that moves goes under `@media (prefers-reduced-motion: no-preference)`.

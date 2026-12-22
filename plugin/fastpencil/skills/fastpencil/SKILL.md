@@ -70,7 +70,7 @@ END
 - All ops apply or none does. An error lists **every** op to fix, with what to write instead: fix them all, send the whole script again. Quote the heredoc.
 - What the reply adds after the layers (cut text, faint text, one screen over another) is wrong on the page: fix it now. `fastpencil lint` looks at the whole file.
 - `@1` is the first layer or page made by `new`, `use` or `dup` in that call. Names work at once and are safer; in later calls use the ids printed.
-- A node is an id (`12:34`), a name or a path (`Home/Title`). Inside a copy go through it: `12:34/Label`.
+- A node is an id (`12:34`), a name or a path (`Home/Title`); `use` takes a page and a name too (`Components/Button`). Inside a copy go through it: `12:34/Label`.
 - Lay out with `layout gap padding align justify` and `w`/`h` as `hug` or `fill`. Only a page's own frames take `x` and `y`: keep them apart. `h=fill` in a parent with `h=hug` has no room: give one a size.
 - `fastpencil fonts <name>` before choosing a family: one that is not here is drawn as Inter.
 - Pages: `new page "<name>"`, `mv "<page>" at=0`, `set "<page>" name="<new name>"`, `rm "<page>"`, which deletes all in it.
@@ -83,7 +83,7 @@ They are values like any other, drawn live at 120 fps, and the person hovers the
 
 ```bash
 fastpencil -w shop -f shop edit - <<'END'
-set "Components/Button" fill="linear 180 in oklch #818CF8 #4F46E5" shadow="0 8 24 #4F46E555, inset 0 1 0 #FFFFFF40" hover="y=-2 scale=1.02 200ms spring" press="scale=0.97 80ms"
+set "Components/Button" fill="linear 180 in oklch #818CF8 #4F46E5" shadow="0 8 24 #4F46E555, inset 0 1 0 #FFFFFF40" hover="y=-2 scale=1.02 200ms spring" press="scale=0.96 80ms"
 new frame "Hero" in "Screens" x=1520 w=1440 h=600 layout=column gap=24 padding=96 justify=center shader="aurora #07060F #4F46E5 #EC4899 speed=0.5" enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
 new text "Headline" in "Hero" text="Open for orders" fontSize=72 fontWeight=700 fill=#FFFFFF
 use "Button" in "Hero" "Label"="Start"
@@ -166,7 +166,7 @@ fastpencil -w shop -f shop export "Button" "Home" --to react -o ui      # or tai
 fastpencil -w shop -f shop tokens --css > tokens.css
 ```
 
-Name the screens too: what their copies vary becomes props. For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
+Name the screens too: what their copies vary becomes props. **Effects are not in the code yet:** see what to write by hand in [effects.md](effects.md#in-code). For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
 
 ## When it says no
 
@@ -177,6 +177,7 @@ Name the screens too: what their copies vary becomes props. For a project with T
 | `outside your area`, `belong to the whole file` | Leave it and put it in your report |
 | `would be inside component` | Place a copy with `use` |
 | `instances use this component` | Remove those copies first |
+| `a shader is a function` | Write `vec4 paint(vec2 uv) { … }`, or give the name of one |
 | `copies on other pages` | `mv` the components to another page, or remove those copies |
 | `line 3: …` of a shader | Fix that line; `fastpencil shaders` has the contract |
 | `is not installed` | Pick a family that `fastpencil fonts` lists |

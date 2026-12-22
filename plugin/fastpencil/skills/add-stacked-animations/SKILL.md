@@ -1,6 +1,6 @@
 ---
 name: add-stacked-animations
-description: Animate related elements in sequence as they scroll into view, safe for reduced motion and without JavaScript. Use for staggered reveals of cards, list rows, feature grids or hero lines, storyboarded on a FastPencil canvas.
+description: Animate related elements in sequence as they scroll into view, safe for reduced motion and without JavaScript. Use for staggered reveals of cards, list rows, feature grids or hero lines, played first on a FastPencil canvas.
 ---
 
 # Stacked reveal on scroll
@@ -9,22 +9,17 @@ Sequence should explain hierarchy, not make people wait. Content is **visible by
 
 Use it for one-time entrances of 3 to 7 related items, not for dashboards, long lists or anything used all day. The durations and easing below are all it needs. Recipes for other motion (menus, dialogs, page changes) come from transitions.dev, installed from https://transitions.dev. For CLI syntax, [fastpencil](../fastpencil/SKILL.md).
 
-## Storyboard on the canvas
+## Play it on the canvas
 
-The canvas does not animate. Show the states side by side and write the timing in a note.
-
-```text
-[Features · start]   [Features]        Note: 400ms, 60ms step,
- cards at 0          cards at rest     rise 12px, ease-out, once
-```
+`enter` with a `stagger` on the group gives the motion to its children, one after another. The person presses `P` on it in the viewer; `--film` shows you all of it in one picture. Agree on the timing here, then write the code with the same numbers.
 
 ```bash
 fastpencil -f motion.fig tree "Features" -d 2
-fastpencil -f motion.fig edit 'dup "Features" name="Features · start" x=1600'
-fastpencil -f motion.fig edit 'set "Features · start/Card 1" opacity=0; set "Features · start/Card 2" opacity=0'
-fastpencil -f motion.fig shot "Features · start" -o /tmp/start.png
+fastpencil -f motion.fig edit -o /tmp/reveal.png --film 6 'set "Features" enter="opacity=0 y=12 400ms bezier(.22,1,.36,1) stagger=60ms"'
 fastpencil -f motion.fig export "Features" --to html -o build
 ```
+
+The export has no motion in it: the code below adds it. On the canvas it plays at once, and on the page when it is scrolled to.
 
 ## Code
 

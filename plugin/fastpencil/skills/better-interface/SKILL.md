@@ -194,4 +194,4 @@ fastpencil -f app.fig components
 fastpencil -f app.fig shot "Checkout" -o /tmp/checkout.png --scale 2
 ```
 
-A repeated defect usually belongs to a component: report it once, against the component. Keyboard, semantics, motion and reflow cannot be verified on a static canvas, so mark them **Not verified** and never `Approve` on their behalf. Review is read-only: no `edit` unless the user asks for fixes.
+A repeated defect usually belongs to a component: report it once, against the component. Hovers, presses and entrances can be seen (`shot` with `--hover` or `--film 8`). Keyboard, semantics, reduced motion and reflow cannot be verified on a canvas, so mark them **Not verified** and never `Approve` on their behalf. Review is read-only: no `edit` unless the user asks for fixes.

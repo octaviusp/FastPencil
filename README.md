@@ -67,7 +67,7 @@ Gradients of any kind, glass, blend modes, shaders, hovers, entrances and loops 
 ```bash
 fastpencil -f shop.fig edit - <<'END'
 set "Hero" shader="aurora #07060F #7C3AED #0EA5E9 #F472B6 speed=0.6" enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
-set "Button" fill="linear 180 in oklch #A78BFA #7C3AED" hover="y=-2 scale=1.03 250ms spring" press="scale=0.97 80ms"
+set "Button" fill="linear 180 in oklch #A78BFA #7C3AED" hover="y=-2 scale=1.03 250ms spring" press="scale=0.96 80ms"
 set "Card" fill=#FFFFFF0D backdrop=24 stroke="linear 135 #FFFFFF55 #FFFFFF08" hover="tilt=10 300ms spring"
 END
 fastpencil -f shop.fig shot "Hero" -o hero.png --film 8     # what moves, in one picture
@@ -76,6 +76,8 @@ fastpencil -f shop.fig shot "Hero" -o hero.png --film 8     # what moves, in one
 ![Fifteen of the shaders: beams, caustics, fire, liquid, matrix, metaballs, waves and more](assets/shaders.jpg)
 
 There are 29 shaders, and any program in GLSL, or from Shadertoy, is one more. It runs on the GPU only after it compiles and draws in time: one that never ends is refused, and the design stays as it was. A page with all 29 moving at once keeps 120 frames a second.
+
+The code that `export` writes has linear gradients, glass and shadows. Motion and shaders are not in it yet.
 
 ## Several agents, one design
 

@@ -142,13 +142,14 @@ When there are no findings, omit the tables, state "No actionable UI-polish find
 
 ## On a FastPencil canvas
 
-Command syntax and limits: [fastpencil](../fastpencil/SKILL.md). Radius, stroke, opacity and alignment are checkable; shadows are not editable from this CLI (stock `set_effects`), and motion is a storyboard of duplicated frames until it runs in code.
+Command syntax and limits: [fastpencil](../fastpencil/SKILL.md). Radius, strokes, shadows, glass, alignment, and the hover, press and entrance of a layer are all checkable. Values and recipes: [effects](../fastpencil/effects.md).
 
 ```bash
 fastpencil -f app.fig show "Card"
 fastpencil -f app.fig edit 'set "Card" radius=16 padding=8; set "Card/Action" radius=8'
+fastpencil -f app.fig edit 'set "Card" shadow="0 1 2 #0000000F, 0 8 24 #00000014" hover="y=-2 200ms out"; set "Card/Action" press="scale=0.96 80ms"'
 fastpencil -f app.fig shot "Card" -o /tmp/card.png --scale 2
-fastpencil -f app.fig export "Card" --to react
+fastpencil -f app.fig shot "Card" -o /tmp/hover.png --hover "Card" --film 6
 ```
 
-Fix the main component, not an instance. Render at `--scale 2` to judge concentric corners and optical centering. Review motion on the exported code.
+Fix the main component, not an instance. Render at `--scale 2` to judge concentric corners and optical centering. The film shows the timing and the end state. Interruption and reduced motion are checked in code, where the motion is written by hand: `export` leaves it out.
