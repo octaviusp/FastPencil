@@ -1,11 +1,13 @@
 //! Lowering a layer tree to elements: which tag each layer is, what CSS places and paints it, and
 //! where props and other components stand in for layers. React and HTML both print these.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::layout::{self, Rect};
+use super::motion;
 use super::names::camel;
 use super::props::{Field, Key, Units, at, changes, keyed, replaced, value};
+use super::shaders;
 use super::style::{self, Container, Css, Parent, Sheet, difference, px};
 use super::svg::{Drawing, drawing};
 use super::tree::Layer;
@@ -44,6 +46,8 @@ pub struct Part {
     pub css: Css,
     /// What the component itself declares there.
     pub under: Css,
+    /// What a hover and a press of a group go along with, by the way to it from the use.
+    pub hosts: [Option<String>; 2],
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,6 +75,14 @@ pub struct Element {
     pub floor: [f32; 2],
     /// For a call: every layer inside it that some use changes, whether or not this one does.
     pub parts: Vec<Part>,
+    /// The layer around it that a hover and a press of a group go along with.
+    pub hosts: [Option<u64>; 2],
+    /// Whether it leans to the pointer.
+    pub tilts: bool,
+    /// For a canvas: the program that paints it.
+    pub shader: Option<shaders::Look>,
+    /// What the code cannot say, for who reads it.
+    pub note: Option<String>,
 }
 
 impl Element {
@@ -81,6 +93,17 @@ impl Element {
             _ => None,
         });
         passed.chain(&self.children)
+    }
+
+    /// What the code of it and of all under it cannot say.
+    pub fn notes(&self, into: &mut BTreeSet<String>) {
+        into.extend(self.note.clone());
+        self.below().for_each(|child| child.notes(into));
+    }
+
+    /// Whether it or any under it leans to the pointer.
+    pub fn leans(&self) -> bool {
+        self.tilts || self.below().any(Element::leans)
     }
 
     pub fn below_mut(&mut self) -> impl Iterator<Item = &mut Element> {
@@ -134,7 +157,7 @@ fn holds_button(layer: &Layer) -> bool {
 }
 
 fn image(layer: &Layer) -> Option<&str> {
-    layer.fills.iter().rev().find_map(|paint| match paint {
+    layer.fills.iter().rev().find_map(|paint| match paint.plain() {
         Paint::Image { hash, .. } => Some(hash.as_str()),
         _ => None,
     })
@@ -158,6 +181,9 @@ fn mirrored<'a>(instance: &'a Layer, component: &Layer, key: &[String]) -> Optio
 fn covers(child: &Layer, parent: &Layer) -> bool {
     child.kind == Kind::Rect
         && child.children.is_empty()
+        && child.acts.is_empty()
+        && child.filter.is_none()
+        && !shaders::runs(child)
         && child.x.abs() < 1.0
         && child.y.abs() < 1.0
         && (child.w - parent.w).abs() < 1.0
@@ -270,6 +296,7 @@ impl<'a> Lowering<'a> {
             None => self.plain(layer, parent),
         };
         element.guid = layer.guid;
+        element.hosts = layer.hosts;
         element.when = when;
         // A use of a component is given its mode by what is around it.
         if let (Some(mode), None) = (&layer.mode, &element.call) {
@@ -283,11 +310,23 @@ impl<'a> Lowering<'a> {
     }
 
     fn plain(&mut self, layer: &Layer, parent: Parent) -> Element {
+        let mut element = self.still(layer, parent);
+        self.enliven(layer, &mut element);
+        element
+    }
+
+    /// Gives an element what its layer does, and the shader that paints it.
+    fn enliven(&self, layer: &Layer, element: &mut Element) {
+        shaders::add(self.sheet, layer, element);
+        motion::add(self.sheet, layer, element);
+    }
+
+    fn still(&mut self, layer: &Layer, parent: Parent) -> Element {
         if layer.text.is_some() {
             self.text(layer, parent)
         } else if self.units.list[self.unit].draws(&self.key, layer) {
             self.icon(layer, parent)
-        } else if image(layer).is_some() && layer.children.is_empty() {
+        } else if image(layer).is_some() && layer.children.is_empty() && !shaders::runs(layer) {
             self.picture(layer, parent)
         } else {
             self.container(layer, parent)
@@ -396,7 +435,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn picture(&self, layer: &Layer, parent: Parent) -> Element {
-        let video = layer.fills.iter().rev().find_map(|paint| if let Paint::Image { video, .. } = paint { Some(*video) } else { None }) == Some(true);
+        let video = layer.fills.iter().rev().find_map(|paint| if let Paint::Image { video, .. } = paint.plain() { Some(*video) } else { None }) == Some(true);
         let mut element = self.leaf(if video { "video" } else { "img" }, layer, parent);
         if let Some(hash) = image(layer) {
             element.attributes = vec![("src", style::asset(hash)), (if video { "aria-label" } else { "alt" }, layer.name.clone())];
@@ -535,7 +574,10 @@ impl<'a> Lowering<'a> {
                 && extra > 0.0
             {
                 let side = if flow.column { "margin-top" } else { "margin-left" };
-                lowered.css.push((side, px(extra)));
+                match lowered.css.iter_mut().find(|(property, _)| *property == side) {
+                    Some((_, room)) => *room = px(extra + room.trim_end_matches("px").parse::<f32>().unwrap_or(0.0)),
+                    None => lowered.css.push((side, px(extra))),
+                }
             }
             lowered_children.push((child, lowered));
         }
@@ -659,7 +701,8 @@ impl<'a> Lowering<'a> {
         let outer = (self.unit, std::mem::take(&mut self.key), self.interactive);
         (self.unit, self.interactive) = (unit, false);
         // An icon is a drawing at any size it is used in.
-        let mut element = if icon { self.icon(layer, parent) } else { self.plain(layer, parent) };
+        let mut element = if icon { self.icon(layer, parent) } else { self.still(layer, parent) };
+        self.enliven(layer, &mut element);
         (self.unit, self.key, self.interactive) = outer;
         element.call = Some(Call { unit, args: Vec::new() });
         element
@@ -689,10 +732,13 @@ impl<'a> Lowering<'a> {
 
         let mut hooked = Vec::new();
         hooks(units, unit, component, &mut Vec::new(), &mut hooked, 0);
+        let ways: HashMap<Key, String> = hooked.iter().cloned().collect();
         let part = |(key, selector)| {
             let (css, under) = changed.remove(&key).unwrap_or_default();
-            Part { selector, css, under }
+            let hosts = host_ways(layer, component, &key, &ways);
+            Part { selector, css, under, hosts }
         };
+        element.note = ours.note;
         element.parts = hooked.into_iter().map(part).collect();
         element
     }
@@ -707,7 +753,11 @@ fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key,
     let foreign: &[&str] = if before.tag == "img" { &["background"] } else { &["content", "object-fit"] };
     let own = |css: &Css| css.iter().filter(|(property, _)| !foreign.contains(property)).cloned().collect::<Css>();
     let (under, css) = (own(&before.css), own(&after.css));
-    out.insert(key.clone(), (difference(&under, &css), under));
+    let mut changed = difference(&under, &css);
+    if !key.is_empty() {
+        motion::restate(&mut changed, &css);
+    }
+    out.insert(key.clone(), (changed, under));
     for (segment, child) in keyed(component) {
         let Some(shown) = copy.children.iter().find(|c| c.guid == child.guid) else { continue };
         // What takes its place is passed as a prop, with styles of its own; what is hidden has none.
@@ -720,6 +770,16 @@ fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key,
         restyles((child, &before.children[a]), (shown, &after.children[b]), key, out);
         key.pop();
     }
+}
+
+/// The way from the use of a component to what a layer inside it goes along with, in a group.
+fn host_ways(copy: &Layer, component: &Layer, key: &Key, ways: &HashMap<Key, String>) -> [Option<String>; 2] {
+    let hosts = mirrored(copy, component, key).map_or([None; 2], |layer| layer.hosts);
+    hosts.map(|host| {
+        let above = (0..key.len()).rev().find(|&many| mirrored(copy, component, &key[..many]).is_some_and(|around| Some(around.guid) == host));
+        // With no hook of its own, any that holds the layer and has the pointer will do.
+        host.map(|_| above.map_or_else(String::new, |many| if many == 0 { String::new() } else { ways.get(&key[..many]).cloned().unwrap_or_else(|| "*".into()) }))
+    })
 }
 
 /// Every hook reachable from a component's root: its key, and the selector that walks to it.

@@ -4,8 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::element::{Arg, Content, Element};
+use super::motion::{Named, keyframes};
 use super::names::escaped;
 use super::props::Field;
+use super::shaders::{self, Programs};
 use super::variants::{Branch, Rendered, stylesheet};
 use crate::tokens::slug;
 
@@ -117,7 +119,8 @@ impl Writer<'_> {
         let tag = element.tag;
         let own = element.class.as_deref().map(|c| class(&self.units[unit], c));
         let classes = [own.as_deref(), extra].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let mut head = format!("{indent}<{tag}");
+        let note = element.note.as_ref().map_or_else(String::new, |note| format!("{indent}<!-- {} -->\n", note.replace("--", "- -")));
+        let mut head = format!("{note}{indent}<{tag}");
         if !classes.is_empty() {
             head.push_str(&format!(" class=\"{classes}\""));
         }
@@ -126,6 +129,12 @@ impl Writer<'_> {
                 "" if element.tag == "video" => head.push_str(&format!(" {}", name.to_lowercase())),
                 value => head.push_str(&format!(" {name}=\"{}\"", escaped(value))),
             }
+        }
+        if let Some(shader) = &element.shader {
+            head.push_str(&format!(" data-shader=\"{}\" aria-hidden=\"true\"", escaped(&shader.json())));
+        }
+        if element.tilts {
+            head.push_str(" data-tilt");
         }
         head.push_str(more);
         if let Some(drawing) = &element.drawing {
@@ -137,7 +146,8 @@ impl Writer<'_> {
         }
         if let Some(text) = &element.text {
             let text = escaped(&self.resolve(unit, text, given));
-            return format!("{head}>{text}</{tag}>\n");
+            let inside: String = element.children.iter().map(|child| self.element(unit, child, given, None, "", 0).trim_end().to_owned()).collect();
+            return format!("{head}>{text}{inside}</{tag}>\n");
         }
         let inside: String = element.children.iter().map(|child| self.element(unit, child, given, None, "", depth + 1)).collect();
         if inside.is_empty() { format!("{head}></{tag}>\n") } else { format!("{head}>\n{inside}{indent}</{tag}>\n") }
@@ -161,7 +171,7 @@ fn jsx_to_html(path: &str) -> String {
 }
 
 /// The page and its style sheet: every variant of the component, one after another.
-pub fn page(units: &[Rendered], at: usize) -> (String, String) {
+pub fn page(units: &[Rendered], at: usize, frames: &Named, programs: &Programs) -> (String, String) {
     let unit = &units[at];
     let mut writer = Writer { units, used: Vec::new(), depth_left: 16 };
     let mut body = String::new();
@@ -174,10 +184,13 @@ pub fn page(units: &[Rendered], at: usize) -> (String, String) {
             body.push_str(&writer.component(at, &given, None, 2));
         }
     }
-    let css: Vec<String> = writer.used.iter().map(|&used| stylesheet(&units[used].rules, &|c| class(&units[used], c))).collect();
+    let mut css: Vec<String> = writer.used.iter().map(|&used| stylesheet(&units[used].rules, &|c| class(&units[used], c))).collect();
+    css.extend(Some(keyframes(writer.used.iter().flat_map(|&used| &units[used].rules), frames)).filter(|frames| !frames.is_empty()));
+    let scripts = [programs.script(&body), body.contains(" data-tilt").then(shaders::tilt_script)];
+    let scripts: String = scripts.into_iter().flatten().map(|script| format!("    <script type=\"module\">\n{script}    </script>\n")).collect();
     let name = &unit.name;
     let html = format!(
-        "<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\">\n    <title>{name}</title>\n    <link rel=\"stylesheet\" href=\"tokens.css\">\n    <link rel=\"stylesheet\" href=\"{name}.css\">\n  </head>\n  <body>\n{body}  </body>\n</html>\n"
+        "<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\">\n    <title>{name}</title>\n    <link rel=\"stylesheet\" href=\"tokens.css\">\n    <link rel=\"stylesheet\" href=\"{name}.css\">\n  </head>\n  <body>\n{body}{scripts}  </body>\n</html>\n"
     );
     (html, css.join("\n"))
 }

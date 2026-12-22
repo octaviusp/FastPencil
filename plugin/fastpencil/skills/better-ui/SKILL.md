@@ -142,7 +142,7 @@ When there are no findings, omit the tables, state "No actionable UI-polish find
 
 ## On a FastPencil canvas
 
-Command syntax and limits: [fastpencil](../fastpencil/SKILL.md). Radius, strokes, shadows, glass, alignment, and the hover, press and entrance of a layer are all checkable. Values and recipes: [effects](../fastpencil/effects.md).
+Command syntax and limits: [fastpencil](../fastpencil/SKILL.md). Radius, strokes, shadows, glass, alignment, and the hover, press and entrance of a layer are all checkable. How far they go: [effects](../fastpencil/effects.md). The exact numbers in this skill are safe defaults for a review; a design that breaks one on purpose, and works, is right.
 
 ```bash
 fastpencil -f app.fig show "Card"
@@ -152,4 +152,4 @@ fastpencil -f app.fig shot "Card" -o /tmp/card.png --scale 2
 fastpencil -f app.fig shot "Card" -o /tmp/hover.png --hover "Card" --film 6
 ```
 
-Fix the main component, not an instance. Render at `--scale 2` to judge concentric corners and optical centering. The film shows the timing and the end state. Interruption and reduced motion are checked in code, where the motion is written by hand: `export` leaves it out.
+Fix the main component, not an instance. Render at `--scale 2` to judge concentric corners and optical centering. The film shows the timing and the end state. Interruption and reduced motion are checked in the browser, in the code that `export` writes.

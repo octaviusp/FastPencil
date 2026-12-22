@@ -7,7 +7,7 @@ description: Animate related elements in sequence as they scroll into view, safe
 
 Sequence should explain hierarchy, not make people wait. Content is **visible by default**; motion is an enhancement that may only hide what has not been seen yet.
 
-Use it for one-time entrances of 3 to 7 related items, not for dashboards, long lists or anything used all day. The durations and easing below are all it needs. Recipes for other motion (menus, dialogs, page changes) come from transitions.dev, installed from https://transitions.dev. For CLI syntax, [fastpencil](../fastpencil/SKILL.md).
+Use it for one-time entrances of 3 to 7 related items, not for dashboards, long lists or anything used all day. The rise, times and curve below are one sober example: what arrives, from where and in what order should come from what the content is (a turn, a wipe, a change of weight or color do as well). Recipes for other motion (menus, dialogs, page changes) come from transitions.dev, installed from https://transitions.dev. For CLI syntax, [fastpencil](../fastpencil/SKILL.md).
 
 ## Play it on the canvas
 
@@ -19,7 +19,7 @@ fastpencil -f motion.fig edit -o /tmp/reveal.png --film 6 'set "Features" enter=
 fastpencil -f motion.fig export "Features" --to html -o build
 ```
 
-The export has no motion in it: the code below adds it. On the canvas it plays at once, and on the page when it is scrolled to.
+The export plays it when the page loads. For what lies further down, the code below plays it when it is scrolled to: use it in place of the exported `animation`, not on top.
 
 ## Code
 
@@ -57,7 +57,7 @@ if (matchMedia('(prefers-reduced-motion: no-preference)').matches && 'Intersecti
 ## Quality bar
 
 - Readable with JavaScript off, with reduced motion and when printed.
-- Only `opacity` and `translate`: no layout shift. The last item starts within 360ms.
+- Nothing that shifts the layout: `opacity`, `translate`, `rotate`, `scale`, `clip-path` do not. The last item starts within 360ms.
 - Plays once; no replay on scroll back.
 - Tested: scroll in, jump to an anchor below, tab into a hidden group, resize, reduced motion.
 

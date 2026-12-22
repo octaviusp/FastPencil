@@ -257,7 +257,7 @@ fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
     over::highlighted(viewer, doc, ui, view);
     work(viewer, doc, ui);
     // What floats is over all that is on the page, the agents too.
-    if let Some(rect) = doc.selected().filter(|_| viewer.marquee().is_none() && viewer.carries.is_empty()) {
+    if let Some(rect) = doc.selected().filter(|_| viewer.marquee().is_none() && viewer.carries.is_empty() && doc.lift.is_none()) {
         let size = format!("{} × {}", tenth(rect.width()), tenth(rect.height()));
         let name = match doc.selection[..] {
             [node] => page.nodes[node as usize].name.clone(),

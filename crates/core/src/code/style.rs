@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, HashMap};
 use open_pencil_scene_graph::Variables;
 
 use super::layout::{Cross, Flow};
-use super::tree::Layer;
+use super::motion;
+use super::paints;
+use super::tree::{Layer, Tokens};
 use crate::ascii::hex;
-use crate::page::{Align, Effect, Fit, GradientKind, Kind, Paint, Place, Rgba, Sizing, TextAlign, TextStyle};
+use crate::page::{Align, Blend, Effect, Kind, Paint, Place, Rgba, Sizing, TextAlign, TextStyle};
 use crate::tokens::{number, sorted};
 
 /// Declarations in the order they are written.
@@ -21,18 +23,31 @@ pub fn px(value: f32) -> String {
 /// The variables a layer can name, and the images the CSS points at.
 pub struct Sheet {
     names: HashMap<String, String>,
+    /// The custom property of each color that stands for a token.
+    stands: HashMap<String, String>,
+    /// The keyframes met so far, by the mark that names them until all are known.
+    pub frames: motion::Frames,
+    /// The programs its shaders run.
+    pub programs: super::shaders::Programs,
 }
 
 impl Sheet {
     /// `ids` gives the custom property of each variable id.
-    pub fn new(variables: &Variables, ids: &HashMap<String, String>) -> Self {
+    pub fn new(variables: &Variables, ids: &HashMap<String, String>, programs: super::shaders::Programs) -> Self {
         let mut names = HashMap::new();
         for variable in sorted(variables).iter().flat_map(|(_, own)| own) {
             if let Some(css) = ids.get(&variable.id) {
                 names.entry(variable.name.clone()).or_insert_with(|| css.clone());
             }
         }
-        Self { names }
+        let stands = Tokens::new(variables).stands().filter_map(|(name, stand)| Some((stand, names.get(name)?.clone()))).collect();
+        Self { names, stands, frames: motion::Frames::default(), programs }
+    }
+
+    /// A color, or the token it stands for.
+    pub fn hex(&self, color: Rgba) -> String {
+        let text = hex(color);
+        self.stands.get(&text).map_or(text, |name| format!("var({name})"))
     }
 
     /// The token a property is bound to, or the value itself.
@@ -41,7 +56,7 @@ impl Sheet {
     }
 
     pub fn color(&self, layer: &Layer, property: &str, color: Rgba) -> String {
-        self.bound(layer, property, hex(color))
+        self.bound(layer, property, self.hex(color))
     }
 }
 
@@ -50,61 +65,23 @@ pub fn asset(hash: &str) -> String {
     format!("assets/{hash}")
 }
 
-fn stops(stops: &[(f32, Rgba)], opacity: f32) -> String {
-    let stop = |&(at, [r, g, b, a]): &(f32, Rgba)| format!("{} {}%", hex([r, g, b, a * opacity]), number(f64::from(at) * 100.0));
-    stops.iter().map(stop).collect::<Vec<_>>().join(", ")
-}
-
-/// The CSS angle of a gradient: the direction of the gradient's x axis in the layer's box.
-fn angle(matrix: [f32; 6], w: f32, h: f32) -> String {
-    let [m00, m10, m01, m11, ..] = matrix.map(f64::from);
-    let determinant = m00 * m11 - m01 * m10;
-    if determinant.abs() < 1e-9 {
-        return "180".into();
-    }
-    let (dx, dy) = (m11 / determinant * f64::from(w), -m10 / determinant * f64::from(h));
-    number(dx.atan2(-dy).to_degrees().rem_euclid(360.0).round())
-}
-
-fn background_layer(paint: &Paint, layer: &Layer) -> Option<String> {
-    match paint {
-        Paint::Blend(_, paint) => background_layer(paint, layer),
-        Paint::Shader(_) => None,
-        Paint::Solid(color) => {
-            let color = hex(*color);
-            Some(format!("linear-gradient({color}, {color})"))
-        }
-        Paint::Gradient { kind, stops: list, matrix, opacity } => {
-            let list = stops(list, *opacity);
-            Some(match kind {
-                GradientKind::Linear => format!("linear-gradient({}deg, {list})", angle(*matrix, layer.w, layer.h)),
-                GradientKind::Radial | GradientKind::Diamond => format!("radial-gradient(closest-side, {list})"),
-                GradientKind::Angular => format!("conic-gradient({list})"),
-            })
-        }
-        // No background plays: a layer that is only a video is an element of its own.
-        Paint::Image { video: true, .. } => None,
-        Paint::Image { hash, fit, .. } => {
-            let size = match fit {
-                Fit::Fit => "contain",
-                Fit::Stretch => "100% 100%",
-                Fit::Tile => "auto repeat",
-                Fit::Fill => "cover",
-            };
-            Some(format!("url(\"./{}\") center / {size}", asset(hash)))
-        }
-    }
-}
-
 fn background(sheet: &Sheet, layer: &Layer, css: &mut Css) {
-    match &layer.fills[..] {
+    // What a shader paints is drawn on a canvas.
+    let fills: Vec<Paint> = layer.fills.iter().filter(|paint| !matches!(paint.plain(), Paint::Shader(_))).cloned().collect();
+    match &fills[..] {
         [] => {}
-        [Paint::Solid(color)] => css.push(("background", sheet.color(layer, "fill", *color))),
-        fills => {
-            // CSS paints the first background on top; Figma paints the last.
-            let list: Vec<String> = fills.iter().rev().filter_map(|paint| background_layer(paint, layer)).collect();
-            css.push(("background", list.join(", ")));
-        }
+        [paint] if let Paint::Solid(color) = paint.plain() => css.push(("background", sheet.color(layer, "fill", *color))),
+        fills => paints::piled(sheet, fills, (layer.w, layer.h), css),
+    }
+}
+
+/// How a layer goes over all that is under it. A lone fill of one with nothing in it blends as
+/// the layer itself would.
+fn blend(layer: &Layer, css: &mut Css) {
+    let lone = if let [paint] = &layer.fills[..] { paint.blend() } else { Blend::Normal };
+    let whole = if layer.blend == Blend::Normal && layer.children.is_empty() && layer.stroke.is_none() { lone } else { layer.blend };
+    if whole != Blend::Normal {
+        css.push(("mix-blend-mode", whole.css().into()));
     }
 }
 
@@ -112,11 +89,23 @@ fn background(sheet: &Sheet, layer: &Layer, css: &mut Css) {
 /// it, and as an outline where it cannot.
 fn stroke(sheet: &Sheet, layer: &Layer, padding: Option<&mut [f32; 4]>, css: &mut Css) {
     let Some(stroke) = &layer.stroke else { return };
+    let [top, right, bottom, left] = stroke.weights;
+    let even = top == right && top == bottom && top == left;
+    if even && matches!(stroke.paints.last().map(Paint::plain), Some(Paint::Gradient { .. })) {
+        let out = match stroke.align {
+            Align::Inside => 0.0,
+            Align::Center => top / 2.0,
+            Align::Outside => top,
+        };
+        let mut round = Css::new();
+        radius(sheet, layer, &mut round);
+        let round = round.pop().map_or_else(|| "0px".to_owned(), |(_, value)| value);
+        return paints::ring(sheet, &stroke.paints, (layer.w, layer.h), top, out, &round, css);
+    }
     let Some(color) = crate::page::solid(&stroke.paints) else { return };
     let color = sheet.color(layer, "stroke", color);
     let style = if stroke.dashes.is_empty() { "solid" } else { "dashed" };
-    let [top, right, bottom, left] = stroke.weights;
-    if top != right || top != bottom || top != left {
+    if !even {
         let sides = [("border-top", top), ("border-right", right), ("border-bottom", bottom), ("border-left", left)];
         let mut padding = padding;
         for (at, (side, weight)) in sides.into_iter().enumerate().filter(|(_, (_, weight))| *weight > 0.0) {
@@ -164,21 +153,25 @@ fn radius(sheet: &Sheet, layer: &Layer, css: &mut Css) {
     }
 }
 
+/// The shadows among some effects, in `color` or in their own.
+pub fn shadows(effects: &[Effect], text: bool, color_of: &dyn Fn(Rgba) -> String) -> Vec<String> {
+    let one = |effect: &Effect| {
+        let Effect::Shadow { inner, color, x, y, blur, spread } = *effect else { return None };
+        let inset = if inner { "inset " } else { "" };
+        let spread = if spread != 0.0 && !text { format!(" {}", px(spread)) } else { String::new() };
+        Some(format!("{inset}{} {} {}{spread} {}", px(x), px(y), px(blur), color_of(color)))
+    };
+    effects.iter().filter_map(one).collect()
+}
+
 fn effects(layer: &Layer, text: bool, css: &mut Css) {
-    let mut shadows = Vec::new();
     for effect in &layer.effects {
-        match *effect {
-            Effect::Shadow { inner, color, x, y, blur, spread } => {
-                let inset = if inner { "inset " } else { "" };
-                let spread = if spread != 0.0 && !text { format!(" {}", px(spread)) } else { String::new() };
-                shadows.push(format!("{inset}{} {} {}{spread} {}", px(x), px(y), px(blur), hex(color)));
-            }
-            Effect::Blur { backdrop, radius } => {
-                let property = if backdrop { "backdrop-filter" } else { "filter" };
-                css.push((property, format!("blur({})", px(radius / 2.0))));
-            }
+        if let Effect::Blur { backdrop, radius } = *effect {
+            let property = if backdrop { "backdrop-filter" } else { "filter" };
+            css.push((property, format!("blur({})", px(radius / 2.0))));
         }
     }
+    let shadows = shadows(&layer.effects, text, &hex);
     if !shadows.is_empty() {
         css.push((if text { "text-shadow" } else { "box-shadow" }, shadows.join(", ")));
     }
@@ -193,6 +186,7 @@ pub fn paint(sheet: &Sheet, layer: &Layer, padding: Option<&mut [f32; 4]>, css: 
 }
 
 pub fn placement(layer: &Layer, css: &mut Css) {
+    blend(layer, css);
     if layer.opacity < 1.0 {
         css.push(("opacity", number(f64::from(layer.opacity))));
     }
@@ -244,12 +238,20 @@ pub fn text(sheet: &Sheet, layer: &Layer, css: &mut Css) {
         let value = if whole.is_some() { px(layer.h) } else { value };
         css.push((property, sheet.bound(layer, binding, value)));
     }
-    if let Some(color) = layer.fills.iter().rev().find_map(|paint| match paint {
-        Paint::Solid(color) => Some(sheet.color(layer, "fill", *color)),
-        Paint::Gradient { stops, .. } => stops.first().map(|stop| hex(stop.1)),
-        _ => None,
-    }) {
-        css.push(("color", color));
+    match layer.fills.iter().rev().map(Paint::plain).find(|paint| matches!(paint, Paint::Solid(_) | Paint::Gradient { .. } | Paint::Shader(_))) {
+        Some(Paint::Solid(color)) => css.push(("color", sheet.color(layer, "fill", *color))),
+        // The letters let their background through.
+        Some(Paint::Gradient { .. }) => {
+            paints::piled(sheet, &layer.fills, (layer.w, layer.h), css);
+            css.extend([("background-clip", "text".into()), ("color", "transparent".into())]);
+            // A background ends with the box: in tight lines it needs room for what hangs below them.
+            let room = text.style.line_height.map_or(0.0, |height| (text.style.size * 1.3 - height) / 2.0).ceil();
+            if room > 0.0 {
+                css.extend([("padding", format!("{} 0", px(room))), ("margin-top", px(-room)), ("margin-bottom", px(-room))]);
+            }
+        }
+        Some(_) => css.push(("color", "transparent".into())),
+        None => {}
     }
     match text.align {
         TextAlign::Left => {}
@@ -387,22 +389,41 @@ impl Container {
     }
 }
 
-/// The value that takes back what another rule declares.
-pub fn undone(property: &str) -> String {
+/// The value that takes back what another rule declares, in a look whose other declarations
+/// `held` finds: one hovered goes back to how it rests.
+pub fn undone<'a>(property: &'static str, held: impl Fn(&str) -> Option<&'a str>) -> String {
+    let (cue, property) = motion::parted(property);
+    if cue.is_some()
+        && let Some(value) = motion::resting(property, held)
+    {
+        return value;
+    }
     match property {
         "width" | "height" => "auto",
         "display" => "block",
+        "transition-property" | "animation" | "before:content" | "after:content" => "none",
         _ => "unset",
     }
     .into()
 }
+
+/// Whether a declaration that is dropped need not be taken back, as what it is about goes too.
+pub fn moot(property: &str, is_there: impl Fn(&str) -> bool) -> bool {
+    let heads = [("transition-", "transition-property"), ("animation-", "animation"), ("before:", "before:content"), ("after:", "after:content")];
+    let property = motion::CUES.iter().find_map(|cue| property.strip_prefix(cue)).unwrap_or(property);
+    heads.into_iter().any(|(start, head)| property.starts_with(start) && property != head && !is_there(head))
+}
+
+/// What a `background` takes back besides itself, so each goes after it again.
+pub const RESET_BY_BACKGROUND: [&str; 1] = ["background-clip"];
 
 /// The declarations of `other` that differ from `base`, after those that take back what it drops:
 /// a shorthand among them must not undo what follows.
 pub fn difference(base: &Css, other: &Css) -> Css {
     let map = |css: &Css| css.iter().map(|(property, value)| (*property, value.clone())).collect::<BTreeMap<_, _>>();
     let (before, after) = (map(base), map(other));
-    let mut changed: Css = before.keys().filter(|property| !after.contains_key(*property)).map(|&property| (property, undone(property))).collect();
-    changed.extend(other.iter().filter(|(property, value)| before.get(property) != Some(value)).cloned());
+    let mut changed: Css = before.keys().filter(|property| !after.contains_key(*property) && !moot(property, |head| after.contains_key(head))).map(|&property| (property, undone(property, |held| after.get(held).map(String::as_str)))).collect();
+    let resets = changed.iter().any(|(property, _)| *property == "background") || other.iter().any(|(property, value)| *property == "background" && before.get(property) != Some(value));
+    changed.extend(other.iter().filter(|(property, value)| before.get(property) != Some(value) || resets && RESET_BY_BACKGROUND.contains(property)).cloned());
     changed
 }

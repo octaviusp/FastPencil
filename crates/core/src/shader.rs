@@ -212,7 +212,7 @@ fn uses(source: &str) -> Uses {
 }
 
 /// The numbers a program declares, as `uniform float density = 3.0;`.
-fn numbers(source: &str) -> Result<Vec<(String, f32)>> {
+pub fn numbers(source: &str) -> Result<Vec<(String, f32)>> {
     let tokens = tokens(source);
     let mut made = Vec::new();
     for at in (0..tokens.len()).filter(|&at| tokens[at].text == "uniform") {
@@ -434,6 +434,28 @@ fn functions(source: &str) -> Vec<String> {
 pub fn helpers(source: &str) -> impl Iterator<Item = &'static str> {
     let own = functions(source);
     HELPERS.split("\n\n").filter(move |helper| functions(helper).first().is_none_or(|name| !own.contains(name)))
+}
+
+/// The helpers by their names, each before those that call it.
+pub fn lent() -> impl Iterator<Item = (&'static str, &'static str)> {
+    HELPERS.split("\n\n").filter_map(|helper| Some((helper.split_once('(')?.0.rsplit(' ').next()?, helper.trim())))
+}
+
+/// The helpers a program calls and does not have, and those that these call.
+pub fn needed(source: &str) -> Vec<(&'static str, &'static str)> {
+    let without: Vec<&str> = helpers(source).map(str::trim).collect();
+    let mut calling = tokens(source);
+    let mut made: Vec<_> = lent().filter(|(_, helper)| without.contains(helper)).collect();
+    made.reverse();
+    made.retain(|(name, helper)| {
+        let called = calls(&calling, name);
+        if called {
+            calling.extend(tokens(helper));
+        }
+        called
+    });
+    made.reverse();
+    made
 }
 
 /// The program as a Metal struct called `Program`: `load` gives it its numbers, `shade` is the

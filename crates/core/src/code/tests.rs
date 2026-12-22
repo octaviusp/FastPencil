@@ -232,3 +232,204 @@ fn tailwind_writes_variants_and_states_as_static_classes() {
         assert!(!text.contains("styles.") && !text.contains("unset") && !text.contains("className=\"\""), "{}", file.path);
     }
 }
+
+/// A white box on a gray board, with what `keys` say.
+fn boxed(keys: &str, language: Language) -> Generated {
+    let script = format!("new frame \"Board\" in \"Page 1\" w=240 h=200 fill=#F4F4F5; new frame \"Box\" in @1 x=40 y=40 w=160 h=100 {} {keys}", if keys.starts_with("fill=") { "" } else { "fill=#FFFFFF" });
+    generate_script(&script, &["Board"], language)
+}
+
+fn board(keys: &str) -> String {
+    read(&boxed(keys, Language::React), "Board.module.css").to_owned()
+}
+
+#[test]
+fn gradients_have_the_length_the_center_and_the_angle_they_are_drawn_with() {
+    for (fill, css) in [
+        ("linear 135 #111111 #222222", "linear-gradient(135deg, #111111 0%, #222222 100%)"),
+        ("linear 33 #111111 20% #222222", "linear-gradient(33deg, #111111 20%, #222222 100%)"),
+        ("radial #111111 #222222", "radial-gradient(closest-side, #111111 0%, #222222 100%)"),
+        ("radial circle at 70% 60% #111111 #222222", "radial-gradient(circle "),
+        ("conic #111111 #222222", "conic-gradient(#111111 0%, #222222 100%)"),
+        ("conic from 45 at 30% 70% #111111 #222222", "conic-gradient(from 45deg at 30% 70%, "),
+        ("#333333 + linear 90 #111111 #222222 multiply", "background-blend-mode: multiply, normal;"),
+    ] {
+        let sheet = board(&format!("fill=\"{fill}\""));
+        assert!(rule(&sheet, ".box").contains(css), "{fill}: {sheet}");
+    }
+    let diamond = board("fill=\"diamond #111111 #222222\"");
+    assert_eq!(rule(&diamond, ".box").matches("50% 50% no-repeat").count(), 4, "{diamond}");
+}
+
+#[test]
+fn a_gradient_goes_through_letters_and_round_a_box_without_losing_its_corners() {
+    let text = generate_script("new frame \"Board\" in \"Page 1\"; new text \"Title\" in @1 text=Hey fontSize=40 fill=\"linear 90 #111111 #222222\"", &["Board"], Language::Tailwind);
+    let text = read(&text, "Board.tsx");
+    assert!(text.contains("bg-clip-text") && text.contains("text-transparent"), "{text}");
+    // A `g` hangs out of a line as tall as its letters: the background goes as far, and takes no room.
+    let tight = generate_script("new frame \"Board\" in \"Page 1\"; new text \"Box\" in @1 text=Hogy fontSize=40 lineHeight=1 fill=\"linear 90 #111111 #222222\"", &["Board"], Language::React);
+    let tight = read(&tight, "Board.module.css");
+    assert!(rule(tight, ".box").contains("padding: 6px 0;") && rule(tight, ".box").contains("margin-top: -6px;") && rule(tight, ".box").contains("margin-bottom: -6px;"), "{tight}");
+    let ring = board("radius=24 stroke=\"linear 135 #111111 #222222\" strokeWidth=6");
+    let after = rule(&ring, ".box::after");
+    assert!(after.contains("padding: 6px;") && after.contains("border-radius: inherit;") && after.contains("mask: ") && rule(&ring, ".box").contains("position: relative;"), "{ring}");
+    assert!(rule(&board("blend=multiply"), ".box").contains("mix-blend-mode: multiply;"));
+}
+
+#[test]
+fn a_hover_a_press_and_a_loop_of_one_layer_do_not_cancel_each_other() {
+    let sheet = board("hover=\"y=-10 rotate=6 200ms\" press=\"scale=0.9 fill=#DC2626 100ms\" loop=\"x=20 1s alternate\"");
+    let rest = rule(&sheet, ".box");
+    assert!(rest.contains("transition-property: translate, rotate, scale, background-color;") && rest.contains("transition-duration: 200ms, 200ms, 100ms, 100ms;"), "{sheet}");
+    assert!(rest.contains("animation: drift 1s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate;"), "{sheet}");
+    // A browser has no transition for what an animation holds, so the loop has a property of its own.
+    assert!(sheet.contains("@keyframes drift {\n  to {\n    transform: translate(20px, 0);\n  }\n}"), "{sheet}");
+    assert!(rule(&sheet, ".box:hover").contains("translate: 0 -10px;") && !rule(&sheet, ".box:hover").contains("scale"));
+    // A press is over a hover, and keeps what that does.
+    let press = rule(&sheet, ".box:active");
+    assert!(press.contains("translate: 0 -10px;") && press.contains("scale: 0.9;") && press.contains("background: #dc2626;"), "{sheet}");
+    assert!(sheet.contains("@media (prefers-reduced-motion: reduce) {\n  .box {\n    animation: none;\n    transition: none;\n  }\n}"), "{sheet}");
+    assert!(!sheet.contains(": all"));
+}
+
+#[test]
+fn an_enter_waits_as_it_comes_in_and_adds_up_with_a_loop() {
+    let sheet = board("enter=\"opacity=0 y=60 1s linear delay=100ms\" loop=\"y=-20 1s linear\"");
+    let rest = rule(&sheet, ".box");
+    assert!(rest.contains("animation: rise 1s linear 100ms backwards, float 1s linear infinite;") && rest.contains("animation-composition: replace, add;"), "{sheet}");
+    assert!(sheet.contains("@keyframes rise {\n  from {\n    opacity: 0;\n    translate: 0 60px;\n  }\n}"), "{sheet}");
+    let rows = "new frame \"Board\" in \"Page 1\" w=200 h=200 layout=column gap=8 enter=\"opacity=0 400ms stagger=60ms\"; new rect \"One\" in @1 w=40 h=20; new rect \"Two\" in @1 w=40 h=20; new rect \"Three\" in @1 w=40 h=20";
+    let rows = generate_script(rows, &["Board"], Language::React);
+    let rows = read(&rows, "Board.module.css");
+    assert!(!rule(rows, ".root").contains("animation") && !rule(rows, ".one").contains("60ms"), "{rows}");
+    assert!(rule(rows, ".two").contains(" 60ms backwards;") && rule(rows, ".three").contains(" 120ms backwards;"), "{rows}");
+    assert_eq!(rows.matches("@keyframes").count(), 1);
+}
+
+const LIFTED: &str = "token \"Accent\" #7C3AED Dark=#22D3EE; new frame \"Card\" in \"Page 1\" w=160 h=100 fill=#FFFFFF radius=12 clip=true hover=\"y=-10 shadow=0_10_20_#00000044 200ms\"; \
+    new rect \"Dot\" in @1 x=16 y=16 w=24 h=24 fill=#7C3AED hover=\"x=60 fill=$Accent 200ms group\"; new rect \"Self\" in @1 x=16 y=60 w=24 h=24 fill=#0EA5E9 hover=\"scale=1.4 200ms\"; component @1; \
+    new frame \"Panel\" in \"Page 1\" w=200 h=140; use Card in @4 x=20 y=20 name=Inner; component @4; ";
+
+#[test]
+fn a_group_goes_with_the_component_and_a_token_stays_one() {
+    let script = format!("{LIFTED}new frame \"Board\" in \"Page 1\" w=240 h=200; use Card in @6 x=20 y=20 name=Use");
+    let generated = generate_script(&script, &["Board"], Language::React);
+    let card = read(&generated, "Card.module.css");
+    assert!(rule(card, ".root:hover .dot").contains("background: var(--accent);") && rule(card, ".self:hover").contains("scale: 1.4;"), "{card}");
+    // The shadow is there all along, unseen, so that it fades and does not grow.
+    assert!(rule(card, ".root").contains("box-shadow: 0 10px 20px transparent;") && rule(card, ".root:hover").contains("box-shadow: 0 10px 20px #00000044;"), "{card}");
+    let tailwind = generate_script(&script, &["Board"], Language::Tailwind);
+    let card = read(&tailwind, "Card.tsx");
+    for class in ["group/card ", "group-hover/card:translate-x-15", "group-hover/card:bg-accent", "hover:-translate-y-2.5", "hover:scale-140", "transition-[translate,box-shadow]", "duration-200", "ease-in-out", "motion-reduce:transition-none"] {
+        assert!(card.contains(class), "no {class} in {card}");
+    }
+}
+
+#[test]
+fn a_copy_takes_back_or_changes_what_its_component_does() {
+    let script = format!("{LIFTED}new frame \"Board\" in \"Page 1\" w=240 h=200; use Card in @6 x=20 y=20 name=Use hover=none; set @7/Dot fill=#16A34A; set @7/Self hover=\"rotate=9 200ms\"");
+    let sheet = generate_script(&script, &["Board"], Language::React);
+    let sheet = read(&sheet, "Board.module.css");
+    assert!(rule(sheet, ".use:hover").contains("translate: none;") && rule(sheet, ".use:hover").contains("box-shadow: none;"), "{sheet}");
+    assert!(rule(sheet, "\n.use").contains("transition-property: none;"), "{sheet}");
+    // Its own fill at rest is as strong as the hover of the component, which is said again.
+    assert!(rule(sheet, ".use:hover [data-part=\"card-dot\"]").contains("background: var(--accent);"), "{sheet}");
+    assert!(rule(sheet, ".use [data-part=\"card-self\"]:hover").contains("rotate: 9deg;") && rule(sheet, ".use [data-part=\"card-self\"]:hover").contains("scale: none;"), "{sheet}");
+    let tailwind = generate_script(&script, &["Board"], Language::Tailwind);
+    let tailwind = read(&tailwind, "Board.tsx");
+    for class in ["hover:translate-y-0!", "hover:shadow-none!", "hover:**:data-[part=card-dot]:bg-accent", "**:data-[part=card-self]:hover:rotate-9"] {
+        assert!(tailwind.contains(class), "no {class} in {tailwind}");
+    }
+}
+
+#[test]
+fn a_group_in_a_nested_copy_goes_with_the_copy_it_is_in() {
+    let script = format!("{LIFTED}new frame \"Board\" in \"Page 1\" w=240 h=200; use Panel in @6 x=20 y=20 name=Use; set @7/Inner/Dot hover=\"x=90 200ms group\"");
+    let sheet = generate_script(&script, &["Board"], Language::React);
+    let sheet = read(&sheet, "Board.module.css");
+    assert!(rule(sheet, ".use [data-part=\"panel-inner\"]:hover [data-part=\"card-dot\"]").contains("translate: 90px 0;"), "{sheet}");
+    let tailwind = generate_script(&script, &["Board"], Language::Tailwind);
+    assert!(read(&tailwind, "Board.tsx").contains("**:data-[part=panel-inner]:hover:**:data-[part=card-dot]:translate-x-22.5"), "{}", read(&tailwind, "Board.tsx"));
+}
+
+#[test]
+fn a_turned_or_mirrored_layer_moves_within_its_turn() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gold-preview.fig");
+    let mut file = FigFile::open_to_edit(&path).unwrap();
+    crate::edit::run(&mut file, "set 1:1575 hover=\"x=14 y=6 rotate=20 200ms\"; set 1:1576 hover=\"rotate=20 scale=1.5 200ms\"").unwrap();
+    let catalog = components::list(&file).unwrap();
+    let targets = crate::select::records(&crate::select::Outline::new(&file), "1:1546");
+    let generated = generate(&file, &catalog, &targets, Language::React).unwrap();
+    let sheet = read(&generated, "Tooltip.module.css");
+    // Turned a quarter, what goes right for it goes down for the page.
+    assert!(rule(sheet, ".rightBeak").contains("rotate: 90deg;") && !rule(sheet, ".rightBeak").contains("transform"), "{sheet}");
+    assert!(rule(sheet, ".rightBeak:hover").contains("translate: -6px 14px;\n  rotate: 110deg;"), "{sheet}");
+    // In a mirror a turn goes the other way.
+    assert!(rule(sheet, ".bottomBeak").contains("scale: 1 -1;") && rule(sheet, ".bottomBeak:hover").contains("rotate: -20deg;\n  scale: 1.5 -1.5;"), "{sheet}");
+}
+
+#[test]
+fn the_hover_drawn_as_a_variant_works_beside_the_one_said() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gold-preview.fig");
+    let mut file = FigFile::open_to_edit(&path).unwrap();
+    let catalog = components::list(&file).unwrap();
+    let lists = catalog.iter().find(|component| component.name == "Lists").unwrap();
+    let rest = lists.variants.iter().find(|variant| variant.values[0] == "Default").unwrap();
+    crate::edit::run(&mut file, &format!("set {} hover=\"y=-4 stroke=#DC2626 200ms\"", crate::select::id(rest.guid))).unwrap();
+    let generated = generate(&file, &catalog, &[lists.record], Language::React).unwrap();
+    let sheet = read(&generated, "Lists.module.css");
+    let hovers: Vec<&str> = sheet.split("\n}\n").filter(|block| block.contains(":hover")).collect();
+    assert!(hovers.len() > 1 && hovers.last().unwrap().contains("translate: 0 -4px;"), "{sheet}");
+    assert!(!sheet.contains("translate: none") && !sheet.contains("transition-property: none"), "{sheet}");
+}
+
+#[test]
+fn what_leans_or_leaves_the_plane_is_seen_from_where_the_viewer_sees_it() {
+    let tilted = boxed("hover=\"tilt=12 200ms\"", Language::React);
+    let sheet = read(&tilted, "Board.module.css");
+    assert!(rule(sheet, ".box").contains("transform: perspective(500px);") && rule(sheet, ".box:hover").contains("rotateY(calc(var(--tilt-x, 0) * 12deg))"), "{sheet}");
+    assert!(read(&tilted, "Board.tsx").contains("onPointerMove={tilt}") && read(&tilted, "tilt.ts").contains("\nexport function tilt("));
+    let page = boxed("hover=\"tilt=12 200ms\"", Language::Html);
+    assert!(read(&page, "Board.html").contains(" data-tilt") && read(&page, "Board.html").contains("addEventListener('pointermove', tilt)"));
+}
+
+#[test]
+fn a_fill_that_cannot_mix_fades_in_under_what_the_layer_holds() {
+    let sheet = board("hover=\"fill=linear_90_#111111_#222222 200ms\"");
+    let before = rule(&sheet, ".box::before");
+    assert!(before.contains("opacity: 0;") && before.contains("z-index: -1;") && before.contains("transition: opacity 200ms ") && rule(&sheet, ".box").contains("isolation: isolate;"), "{sheet}");
+    assert!(rule(&sheet, ".box:hover::before").contains("opacity: 1;"), "{sheet}");
+}
+
+#[test]
+fn shaders_share_one_module_that_only_designs_with_one_have() {
+    let two = "new frame \"Board\" in \"Page 1\" w=240 h=200; new rect \"One\" in @1 w=100 h=100 radius=16 shader=\"plasma #7C3AED\"; new rect \"Two\" in @1 x=120 w=100 h=100 shader=\"waves speed=0.5\"";
+    let react = generate_script(two, &["Board"], Language::React);
+    let (module, board) = (read(&react, "shader.ts"), read(&react, "Board.tsx"));
+    assert!(board.contains("import { Shader, plasma, waves } from './shader'") && board.contains("colors={['#7c3aed']}") && board.contains("speed={0.5}"), "{board}");
+    assert_eq!(module.matches("getContext('webgl2'").count(), 1);
+    // Nothing is left of the notes that its types are, and nothing is lent that no program calls.
+    assert!(!module.contains("/*:") && !module.contains("/*as") && !module.contains("sdBox"), "{module}");
+    let page = generate_script(two, &["Board"], Language::Html);
+    let page = read(&page, "Board.html");
+    assert!(page.contains("<canvas") && page.contains("const programs = { plasma, waves }") && !page.contains(": string"), "{page}");
+    for language in [Language::React, Language::Tailwind, Language::Html] {
+        assert!(!boxed("radius=8", language).files.iter().any(|file| file.path == "shader.ts" || file.path == "tilt.ts" || String::from_utf8_lossy(&file.contents).contains("<script")));
+    }
+}
+
+#[test]
+fn a_shader_over_the_pixels_of_a_layer_is_a_note_and_one_over_what_is_behind_a_blur() {
+    let filter = boxed("shader=chromatic", Language::React);
+    let code = read(&filter, "Board.tsx");
+    assert!(code.contains("/* Box: its shader (chromatic) works on the pixels") && filter.notes.len() == 1 && !filter.files.iter().any(|file| file.path == "shader.ts"), "{code}");
+    let frost = boxed("shader=frost", Language::React);
+    assert!(read(&frost, "Board.tsx").contains("/* Box: its shader (frost) bends") && rule(read(&frost, "Board.module.css"), ".box").contains("backdrop-filter: blur("));
+    // A square below 0 is a square in the browser too.
+    assert!(read(&boxed("shader=aurora", Language::React), "shader.ts").contains("#define pow pow_"));
+    // A name cannot end the comment it is in.
+    let named = generate_script("new frame \"a --> b */\" in \"Page 1\" w=90 h=90 shader=chromatic", &["a --> b */"], Language::Html);
+    let page = named.files.iter().find(|file| file.path.ends_with(".html")).map(|file| String::from_utf8_lossy(&file.contents).into_owned()).unwrap();
+    assert!(page.contains("<!-- a - -> b */: its shader"), "{page}");
+    assert!(boxed("shader=aurora", Language::Html).notes.is_empty());
+}

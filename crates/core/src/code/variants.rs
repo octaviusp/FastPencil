@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::element::{Element, Lowering};
+use super::motion;
 use super::names::{Unique, camel};
 use super::props::{Prop, Unit};
 use super::react::is_state_axis;
-use super::style::{Css, undone};
+use super::style::{Css, RESET_BY_BACKGROUND, moot, undone};
 use crate::tokens::slug;
 
 /// A choice the component takes as a prop.
@@ -43,11 +44,36 @@ impl Qualifier {
         self.when.is_empty() && self.state.is_empty()
     }
 
+    /// The variant as attribute selectors.
+    fn picked(&self) -> String {
+        self.when.iter().map(|(attribute, value)| format!("[{attribute}=\"{value}\"]")).collect()
+    }
+
     /// As a selector. The attributes add no weight, so what a use of the component sets wins.
     fn selector(&self) -> String {
-        let picked: String = self.when.iter().map(|(attribute, value)| format!("[{attribute}=\"{value}\"]")).collect();
+        let picked = self.picked();
         if picked.is_empty() { self.state.to_owned() } else { format!(":where({picked}){}", self.state) }
     }
+}
+
+/// Whose state an act answers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Host {
+    Own,
+    /// An element around it, by its class.
+    Class(String),
+    /// A layer inside the component used, by the way there from the use; empty for the use itself,
+    /// and `*` for any that holds it.
+    Way(String),
+}
+
+/// The state in which a rule of an act applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cue {
+    pub state: &'static str,
+    pub host: Host,
+    /// The class that its other state goes along with: the two must weigh the same.
+    beside: Option<String>,
 }
 
 /// One rule: a root class, what must hold on it, and the element under it.
@@ -57,7 +83,35 @@ pub struct Rule {
     pub qualifier: Qualifier,
     pub child: Option<String>,
     pub part: Option<String>,
+    pub cue: Option<Cue>,
+    /// `before:` or `after:`, where it is about that and not the element.
+    pub pseudo: &'static str,
     pub css: Css,
+}
+
+impl Rule {
+    /// As one rule for each state and pseudo element that its declarations name.
+    fn split(self, hosts: &[Host; 2]) -> Vec<Self> {
+        let place = |name: &'static str| {
+            let (cue, name) = motion::parted(name);
+            let (pseudo, name) = motion::pseudo(name).unwrap_or(("", name));
+            ((cue, pseudo), name)
+        };
+        let mut groups: Vec<((Option<usize>, &'static str), Css)> = Vec::new();
+        for (name, value) in &self.css {
+            let (at, name) = place(name);
+            match groups.iter_mut().find(|(known, _)| *known == at) {
+                Some((_, css)) => css.push((name, value.clone())),
+                None => groups.push((at, vec![(name, value.clone())])),
+            }
+        }
+        let cue = |at: usize| {
+            let beside = if let (Host::Own, Host::Class(class)) = (&hosts[at], &hosts[1 - at]) { Some(class.clone()) } else { None };
+            Cue { state: motion::STATES[at], host: hosts[at].clone(), beside }
+        };
+        let one = |((at, pseudo), css): ((Option<usize>, &'static str), Css)| Self { root: self.root.clone(), qualifier: self.qualifier.clone(), child: self.child.clone(), part: self.part.clone(), cue: at.map(cue), pseudo, css };
+        groups.into_iter().map(one).collect()
+    }
 }
 
 pub struct Rendered {
@@ -88,6 +142,9 @@ fn signature(element: &Element, out: &mut String) {
     if let Some(call) = &element.call {
         let _ = write!(out, "{} {:?}", call.unit, call.args);
     }
+    if let Some(shader) = &element.shader {
+        let _ = write!(out, "{shader:?}");
+    }
     if let Some(drawing) = &element.drawing {
         out.extend(drawing.paths.iter().map(String::as_str));
     }
@@ -113,15 +170,27 @@ struct Slot<'a> {
     css: &'a Css,
     element: usize,
     part: Option<&'a str>,
+    /// For a hook: what the states of its acts go along with.
+    hosts: [Host; 2],
 }
 
 /// Every block of a tree, in a fixed order.
 fn flatten<'a>(element: &'a Element, at: &mut usize, out: &mut Vec<Slot<'a>>) {
     let index = *at;
     *at += 1;
-    out.push(Slot { css: &element.css, element: index, part: None });
-    out.extend(element.parts.iter().map(|part| Slot { css: &part.css, element: index, part: Some(&part.selector) }));
+    out.push(Slot { css: &element.css, element: index, part: None, hosts: [Host::Own, Host::Own] });
+    out.extend(element.parts.iter().map(|part| Slot { css: &part.css, element: index, part: Some(&part.selector), hosts: part.hosts.clone().map(|way| way.map_or(Host::Own, Host::Way)) }));
     element.below().for_each(|child| flatten(child, at, out));
+}
+
+/// For each element of a tree, in the order of [`flatten`], those around it that its states go
+/// along with, by their places in that order.
+fn hosts(element: &Element, around: &mut Vec<(u64, usize)>, out: &mut Vec<[Option<usize>; 2]>) {
+    let index = out.len();
+    out.push(element.hosts.map(|host| around.iter().rev().find(|(guid, _)| Some(*guid) == host).map(|(_, at)| *at)));
+    around.push((element.guid, index));
+    element.below().for_each(|child| hosts(child, around, out));
+    around.pop();
 }
 
 /// The blocks of another tree laid over a base one; a tree of another shape still matches as far
@@ -197,26 +266,34 @@ fn restyles(choices: &[(usize, Choice)], variants: &[Variant], members: &[usize]
         for property in properties {
             let at_rest: Vec<(&[String], Option<&str>)> = rest.iter().map(|(c, row)| (*c, row[block].and_then(|b| b.value(property)))).collect();
             let mask = deciding(&at_rest, 0);
-            let written = |value: Option<&str>| (property, value.map_or_else(|| undone(property), str::to_owned));
-            for (values, found) in &at_rest {
-                if *found != at_rest[0].1 {
-                    out.push((0, Qualifier { when: attributes(choices, values, mask), state: "" }, block, written(*found)));
+            let written = |value: Option<&str>, row: Option<Block>| (property, value.map_or_else(|| undone(property, |held| row?.value(held)), str::to_owned));
+            let again = |row: Option<Block>| RESET_BY_BACKGROUND.into_iter().filter(|_| property == "background").filter_map(|name| Some((name, row?.value(name)?.to_owned()))).collect::<Css>();
+            let gone = |value: Option<&str>, row: Option<Block>| value.is_none() && moot(property, |head| row.is_some_and(|row| row.value(head).is_some()));
+            for ((values, found), (_, row)) in at_rest.iter().zip(&rest) {
+                if *found != at_rest[0].1 && !gone(*found, row[block]) {
+                    let qualifier = Qualifier { when: attributes(choices, values, mask), state: "" };
+                    out.push((0, qualifier.clone(), block, written(*found, row[block])));
+                    out.extend(again(row[block]).into_iter().map(|declared| (0, qualifier.clone(), block, declared)));
                 }
             }
             for (order, state) in states.iter().enumerate() {
                 let rows: Vec<(&[String], Option<&str>)> = state.iter().map(|(n, row)| (rest[*n].0, row[block].and_then(|b| b.value(property)))).collect();
-                let changes: Vec<bool> = state.iter().zip(&rows).map(|((n, _), row)| row.1 != at_rest[*n].1).collect();
+                let stays = |before: Option<&str>, now: Option<&str>| now.is_none() && before.is_some_and(|before| motion::is_act(property, before));
+                let changes: Vec<bool> = state.iter().zip(&rows).map(|((n, _), row)| row.1 != at_rest[*n].1 && !stays(at_rest[*n].1, row.1)).collect();
                 if !changes.contains(&true) {
                     continue;
                 }
                 let mask = deciding(&rows, mask);
+                let state_rows = state;
                 let state = match (PSEUDO[order], button) {
                     ("disabled", true) => ":disabled",
                     ("disabled", false) => "[data-disabled]",
                     (pseudo, _) => pseudo,
                 };
-                for (row, _) in rows.iter().zip(&changes).filter(|(_, changed)| **changed) {
-                    out.push((order + 1, Qualifier { when: attributes(choices, row.0, mask), state }, block, written(row.1)));
+                for ((row, (_, whole)), _) in rows.iter().zip(state_rows).zip(&changes).filter(|(((_, value), (_, whole)), changed)| **changed && !gone(*value, whole[block])) {
+                    let qualifier = Qualifier { when: attributes(choices, row.0, mask), state };
+                    out.push((order + 1, qualifier.clone(), block, written(row.1, whole[block])));
+                    out.extend(again(whole[block]).into_iter().map(|declared| (order + 1, qualifier.clone(), block, declared)));
                 }
             }
         }
@@ -311,6 +388,16 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
         for (block, slot) in slots.iter().enumerate() {
             styled[slot.element] |= !slot.css.is_empty() || restyled.iter().any(|r| r.2 == block);
         }
+        // What a state goes along with is an element of the same place in every variant.
+        let mut around: Vec<[Option<usize>; 2]> = vec![[None; 2]; elements];
+        for &member in &members {
+            let mut found = Vec::new();
+            hosts(&variants[member].root, &mut Vec::new(), &mut found);
+            for (known, found) in around.iter_mut().zip(found) {
+                known.iter_mut().zip(found).for_each(|(known, found)| *known = known.or(found));
+            }
+        }
+        around.iter().flatten().flatten().for_each(|&host| styled[host] = true);
         // A rule under a root with no styles of its own still needs the root's class.
         let reaches_down = !restyled.is_empty() || slots.iter().any(|s| s.part.is_some() && !s.css.is_empty());
         styled[0] |= reaches_down;
@@ -320,22 +407,24 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
         let mut names = Vec::new();
         classes(&root, &mut names);
         let root_class = names[0].clone().unwrap_or_default();
-        let rule = |qualifier: Qualifier, slot: &Slot, css: Css| Rule {
-            root: root_class.clone(),
-            qualifier,
-            child: (slot.element > 0).then(|| names[slot.element].clone()).flatten(),
-            part: slot.part.map(str::to_owned),
-            css,
+        let rule = |qualifier: Qualifier, slot: &Slot, css: Css| {
+            let (child, part) = ((slot.element > 0).then(|| names[slot.element].clone()).flatten(), slot.part.map(str::to_owned));
+            let own = || around[slot.element].map(|host| host.and_then(|at| names[at].clone()).map_or(Host::Own, Host::Class));
+            let hosts = if part.is_some() { slot.hosts.clone() } else { own() };
+            Rule { root: root_class.clone(), qualifier, child, part, cue: None, pseudo: "", css }.split(&hosts)
         };
         let mut shared = BTreeSet::new();
         let first = |slot: &&Slot| slot.part.is_some() || names[slot.element].as_ref().is_none_or(|class| shared.insert(class.clone()));
-        rules.extend(slots.iter().filter(|slot| !slot.css.is_empty()).filter(first).map(|slot| rule(Qualifier::default(), slot, slot.css.clone())));
+        rules.extend(slots.iter().filter(|slot| !slot.css.is_empty()).filter(first).flat_map(|slot| rule(Qualifier::default(), slot, slot.css.clone())));
         for group in restyled.chunk_by(|a, b| (a.0, &a.1, a.2) == (b.0, &b.1, b.2)) {
             let css = group.iter().map(|entry| entry.3.clone()).collect();
-            rules.push(rule(group[0].1.clone(), &slots[group[0].2], css));
+            rules.extend(rule(group[0].1.clone(), &slots[group[0].2], css));
         }
         branches.push(Branch { when: members.iter().map(|&m| variants[m].choices.clone()).collect(), root });
     }
+
+    // An act is over every look at rest, and a press over a hover.
+    rules.sort_by_key(|rule| rule.cue.as_ref().map_or(0, |cue| 1 + usize::from(cue.state == motion::STATES[1])));
 
     Rendered {
         name: unit.name.clone(),
@@ -349,17 +438,64 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
 }
 
 fn selector(rule: &Rule, class: &dyn Fn(&str) -> String) -> String {
-    let root = format!(".{}{}", class(&rule.root), rule.qualifier.selector());
+    let spelled = |name: &str| format!(".{}", class(name));
+    let mut root = format!("{}{}", spelled(&rule.root), rule.qualifier.selector());
+    let (state, host) = rule.cue.as_ref().map_or(("", &Host::Own), |cue| (cue.state, &cue.host));
+    let mut way = String::new();
+    match host {
+        Host::Own => {}
+        Host::Class(name) if *name == rule.root && !rule.qualifier.is_empty() => root.push_str(state),
+        Host::Class(name) => way = format!("{}{state} ", spelled(name)),
+        Host::Way(_) => {}
+    }
+    if let Some(beside) = rule.cue.as_ref().and_then(|cue| cue.beside.as_ref()) {
+        way = format!("{} ", spelled(beside));
+    }
     // An element at rest is its own class; variants, states, and hooks reach it through the root.
     let mut selector = match &rule.child {
-        Some(child) if rule.qualifier.is_empty() && rule.part.is_none() => format!(".{}", class(child)),
-        Some(child) => format!("{root} .{}", class(child)),
+        Some(child) if rule.qualifier.is_empty() && (rule.part.is_none() || rule.cue.is_some()) => format!("{way}{}", spelled(child)),
+        // Which variant it is adds no weight, or its hover would beat a press.
+        Some(child) if rule.cue.is_some() && rule.qualifier.state.is_empty() && !root.ends_with(state) => format!(":where({}{}) {way}{}", spelled(&rule.root), rule.qualifier.picked(), spelled(child)),
+        Some(child) => format!("{root} {way}{}", spelled(child)),
         None => root,
     };
     if let Some(part) = &rule.part {
-        let _ = write!(selector, " {part}");
+        let _ = match host {
+            Host::Way(way) if way == "*" => write!(selector, " {state} {part}"),
+            Host::Way(way) if way.is_empty() => write!(selector, "{state} {part}"),
+            Host::Way(way) => write!(selector, " {way}{state} {}", part.strip_prefix(way.as_str()).unwrap_or(part).trim_start()),
+            _ => write!(selector, " {part}"),
+        };
+    }
+    if *host == Host::Own {
+        selector.push_str(state);
+    }
+    if !rule.pseudo.is_empty() {
+        let _ = write!(selector, "::{}", rule.pseudo.trim_end_matches(':'));
     }
     selector
+}
+
+/// Takes all motion back for who asks for less.
+fn still(rules: &[Rule], class: &dyn Fn(&str) -> String) -> String {
+    let mut blocks: Vec<([bool; 2], Vec<String>)> = Vec::new();
+    for rule in rules.iter().filter(|rule| rule.cue.is_none()) {
+        let says = |names: [&str; 2]| rule.css.iter().any(|(name, value)| names.contains(name) && value != "none");
+        let moves = [says(["animation"; 2]), says(["transition", "transition-property"])];
+        match blocks.iter_mut().find(|(known, _)| *known == moves) {
+            _ if moves == [false; 2] => {}
+            Some((_, selectors)) => selectors.push(selector(rule, class)),
+            None => blocks.push((moves, vec![selector(rule, class)])),
+        }
+    }
+    if blocks.is_empty() {
+        return String::new();
+    }
+    let block = |([played, eased], selectors): &([bool; 2], Vec<String>)| {
+        let lines = [(played, "animation"), (eased, "transition")].into_iter().filter(|(says, _)| **says).map(|(_, name)| format!("    {name}: none;\n"));
+        format!("  {} {{\n{}  }}\n", selectors.join(",\n  "), lines.collect::<String>())
+    };
+    format!("\n@media (prefers-reduced-motion: reduce) {{\n{}}}\n", blocks.iter().map(block).collect::<Vec<_>>().join("\n"))
 }
 
 /// The rules as a style sheet; `class` spells a class name. Variants of one root that declare the
@@ -367,9 +503,11 @@ fn selector(rule: &Rule, class: &dyn Fn(&str) -> String) -> String {
 /// it is laid over.
 pub fn stylesheet(rules: &[Rule], class: &dyn Fn(&str) -> String) -> String {
     let state = |rule: &Rule| PSEUDO.iter().position(|p| rule.qualifier.selector().ends_with(p)).map_or(0, |at| at + 1);
-    let mut blocks: Vec<(usize, Option<&str>, &Css, Vec<String>)> = Vec::new();
+    // When a block applies and to which root, its declarations, and all it is for.
+    type Block<'a> = ((usize, &'a str, &'a str), Option<&'a str>, &'a Css, Vec<String>);
+    let mut blocks: Vec<Block> = Vec::new();
     for rule in rules {
-        let (state, root) = (state(rule), (!rule.qualifier.is_empty()).then_some(rule.root.as_str()));
+        let (state, root) = ((state(rule), rule.cue.as_ref().map_or("", |cue| cue.state), rule.pseudo), (!rule.qualifier.is_empty()).then_some(rule.root.as_str()));
         match blocks.iter_mut().find(|b| root.is_some() && b.1 == root && b.0 == state && *b.2 == rule.css) {
             Some(block) => block.3.push(selector(rule, class)),
             None => blocks.push((state, root, &rule.css, vec![selector(rule, class)])),
@@ -386,7 +524,7 @@ pub fn stylesheet(rules: &[Rule], class: &dyn Fn(&str) -> String) -> String {
         }
         out.push_str("}\n");
     }
-    out
+    out + &still(rules, class)
 }
 
 /// Whether an axis holds interaction states, which CSS drives rather than a prop.

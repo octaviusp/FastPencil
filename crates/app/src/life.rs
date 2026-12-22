@@ -7,7 +7,7 @@ use std::time::Instant;
 use fastpencil_core::acts::On;
 use fastpencil_core::page::{Kind, NONE, Page};
 use fastpencil_core::rig::{self, Joint, Now, Pose};
-use kurbo::{Point, Rect};
+use kurbo::{Point, Rect, Vec2};
 
 /// The time programs have as they begin: most show little of themselves at 0.
 pub const SETTLED: f32 = 4.0;
@@ -68,13 +68,15 @@ pub struct Life {
     /// Some of it is on its way because of the person, or comes in.
     pub busy: bool,
     pub poses: Vec<Pose>,
+    /// The layers a hand moves, and how far it has.
+    pub held: (Vec<u32>, Vec2),
     /// The time programs have.
     pub time: f32,
 }
 
 impl Default for Life {
     fn default() -> Self {
-        Self { began: Instant::now(), joints: Vec::new(), bodies: Vec::new(), turning: 0.0, ticked: 0.0, busy: false, poses: vec![Pose::REST], time: SETTLED }
+        Self { began: Instant::now(), joints: Vec::new(), bodies: Vec::new(), turning: 0.0, ticked: 0.0, busy: false, poses: vec![Pose::REST], held: Default::default(), time: SETTLED }
     }
 }
 
@@ -173,6 +175,7 @@ impl Life {
     fn pose(&mut self, calm: bool) {
         let now = self.now();
         let turning = self.turning;
+        let (held, by) = &self.held;
         let mut bodies = self.bodies.iter();
         self.poses = rig::poses(&self.joints, |joint| {
             let Some(body) = bodies.next() else { return Now::REST };
@@ -182,6 +185,7 @@ impl Life {
                 hover: body.hover.at(joint, On::Hover, now),
                 press: body.press.at(joint, On::Press, now),
                 mouse: body.mouse,
+                by: if held.contains(&joint.node) { *by } else { Now::REST.by },
             }
         });
     }

@@ -35,14 +35,14 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/core/src/media.rs` | What a picture, GIF or video is and how large, by its first bytes; downloads |
 | `crates/core/src/live.rs` | Tells the viewer who works where |
 | `crates/core/src/highlight.rs`, `cli/src/marked.rs` | What the person highlighted: a list the window writes and `--highlight` reads |
-| `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates. `code/tailwind.rs` turns declarations into classes, `code/cascade.rs` sees that the right one wins |
+| `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates. `code/tailwind.rs` turns declarations into classes, `code/cascade.rs` sees that the right one wins; `code/motion.rs`, `paints.rs` and `shaders.rs` take the effects along, with `runtime.js` in the browser |
 | `crates/cli` | Arguments, teams, output. `src/help.txt` is the contract |
 | `crates/app` | The Metal viewer. `viewer.rs` is state, `paint.rs` a frame, `window.rs` AppKit |
 | `crates/app/src/stage.rs`, `program.metal` | Draws a page: layers drawn apart, what is behind glass, blends, and programs compiled off the main thread |
 | `crates/app/src/life.rs` | What moves on the page shown: how far each hover, press, entrance and loop has gone |
 | `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
-| `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | Things dropped and pasted: read and put in the design, where they go, what the person does, and how it looks |
+| `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | What the person does by hand: things dropped and pasted, and layers moved. A layer in the hand has a pose of its own (`Doc::lift`) and the file is written once, when it is let go |
 | `crates/app/src/play.rs` | GIFs and videos that play while in view, each on a thread of its own |
 | `crates/app/src/home.rs`, `thumbs.rs` | The designs of the start screen, and their pictures, drawn on a thread of their own |
 | `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |

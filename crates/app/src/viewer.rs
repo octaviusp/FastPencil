@@ -106,13 +106,17 @@ pub const COPIED: &str = "Copied: paste it to your agent and say what you want";
 const UNREAD: &str = "Could not read the new version";
 
 /// A button held down on the canvas: a click until it travels, then a box that picks what it
-/// touches or, with the space bar, a pan.
+/// touches, a way to move what is picked if it began on that or, with the space bar, a pan.
 struct Press {
     from: Point,
     last: Point,
     clicks: isize,
     moved: bool,
     pan: bool,
+    /// It began on what is picked: it moves that.
+    grabs: bool,
+    /// The layer whose name it began on.
+    name: Option<u32>,
     /// What was picked before, which ⇧ keeps, as it is found in any version.
     kept: Option<Vec<Target>>,
 }
@@ -181,6 +185,8 @@ pub struct Viewer {
     landed: Vec<(u64, intake::Done)>,
     /// What was done from this window, to take it back.
     done: Vec<intake::Done>,
+    /// The files where layers were moved and that is not written yet.
+    sent: Vec<PathBuf>,
     /// The list of what is highlighted, what it said last, and when it was written.
     pub list: Option<PathBuf>,
     marked: Vec<fastpencil_core::highlight::Mark>,
@@ -266,6 +272,7 @@ impl Viewer {
             carried: 0,
             landed: Vec::new(),
             done: Vec::new(),
+            sent: Vec::new(),
             list: None,
             marked: Vec::new(),
             listed: None,
@@ -423,7 +430,7 @@ impl Viewer {
         let view = self.view();
         let seen = Rect::from_points(self.to_page(view.x0, view.y0), self.to_page(view.x1, view.y1));
         let (x, y) = self.mouse;
-        let free = view.contains((x, y)) && self.palette.is_none() && self.carries.is_empty() && self.marquee().is_none() && hit(&self.hits, (x, y)).is_none() && hit(&self.mark_hits, (x, y)).is_none_or(|at| matches!(self.mark_hits[at].1, Action::Layer(_)));
+        let free = view.contains((x, y)) && self.palette.is_none() && self.carries.is_empty() && self.marquee().is_none() && self.doc().is_some_and(|doc| doc.lift.is_none()) && hit(&self.hits, (x, y)).is_none() && hit(&self.mark_hits, (x, y)).is_none_or(|at| matches!(self.mark_hits[at].1, Action::Layer(_)));
         let pan = self.panning();
         let touch = Touch { at: (free && !pan).then(|| self.to_page(x, y)), pressed: self.press.as_ref().is_some_and(|press| !press.pan) };
         let calm = self.calm;
@@ -637,7 +644,7 @@ impl Viewer {
 
     /// The box being drawn, on screen.
     pub fn marquee(&self) -> Option<Rect> {
-        self.press.as_ref().filter(|press| press.moved && !press.pan).map(|press| Rect::from_points(press.from, press.last))
+        self.press.as_ref().filter(|press| press.moved && !press.pan && !press.grabs).map(|press| Rect::from_points(press.from, press.last))
     }
 
     pub fn act(&mut self, action: Action) {
@@ -907,6 +914,9 @@ impl Viewer {
                 // Nobody works on what is not there.
                 self.crew.retain(|agent| agent.file != path);
                 self.told.retain(|event| event.file != path);
+                continue;
+            }
+            if self.waits(at) {
                 continue;
             }
             if fresh.is_none() && self.docs[at].file.changed_on_disk() {
@@ -1307,7 +1317,12 @@ impl Viewer {
         if let (true, None, Some(Action::Layer(node))) = (mods.shift, &panel, &marks) {
             return self.toggle(*node);
         }
-        if let Some(action) = panel.or(marks.filter(|_| !self.space)) {
+        // The name of a layer that is picked is a handle of it.
+        let name = match (&panel, &marks) {
+            (None, Some(Action::Layer(node))) if !self.space && self.doc().is_some_and(|doc| doc.selection.contains(node)) => Some(*node),
+            _ => None,
+        };
+        if let Some(action) = panel.or(marks.filter(|_| !self.space && name.is_none())) {
             return self.act(action);
         }
         if self.palette.take().is_some() {
@@ -1317,7 +1332,8 @@ impl Viewer {
             let from = Point::new(x, y);
             self.stale = true;
             let kept = self.doc().filter(|_| mods.shift).map(Doc::targets);
-            self.press = Some(Press { from, last: from, clicks, moved: false, pan: self.space, kept });
+            let grabs = !self.space && !mods.shift && self.playing.is_none() && (name.is_some() || self.grabs(self.to_page(x, y)));
+            self.press = Some(Press { from, last: from, clicks, moved: false, pan: self.space, grabs, name, kept });
         }
     }
 
@@ -1355,9 +1371,15 @@ impl Viewer {
             self.stale = true;
             return;
         }
+        let first = !press.moved;
         press.moved |= (to - press.from).hypot() > 3.0;
         if !press.moved {
             return;
+        }
+        if press.grabs {
+            press.last = to;
+            let by = (to - press.from) / camera.zoom;
+            return self.haul(by, first);
         }
         let by = to - std::mem::replace(&mut press.last, to);
         if press.pan {
@@ -1377,8 +1399,12 @@ impl Viewer {
 
     pub fn mouse_up(&mut self) {
         self.stale = true;
+        self.set_down(true);
         let Some(press) = self.press.take().filter(|press| !press.moved && !press.pan && self.playing.is_none()) else { return };
         let deeper = press.clicks > 1;
+        if let Some(node) = press.name {
+            return self.act(Action::Layer(node));
+        }
         let point = self.to_page(press.from.x, press.from.y);
         let Some(doc) = self.doc() else { return };
         let picked = doc.pick(point, deeper);
@@ -1405,6 +1431,12 @@ impl Viewer {
                 Key::Char(_) => return false,
             }
             self.refresh();
+            return true;
+        }
+        if key == Key::Escape && self.docs.iter().any(|doc| doc.lift.is_some()) {
+            // Back where it was, and the button that is still down does nothing more.
+            self.press = None;
+            self.set_down(false);
             return true;
         }
         let action = match (key, mods.command) {

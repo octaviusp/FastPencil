@@ -2,7 +2,7 @@
 //! frame and laid over primitives that never change. A page of a thousand layers with one that
 //! spins sends the GPU two hundred bytes.
 
-use kurbo::Affine;
+use kurbo::{Affine, Vec2};
 
 use crate::acts::{Act, Ease, On, REST, Sample, number::*};
 use crate::page::{Kind, NONE, Page, Rgba};
@@ -32,11 +32,13 @@ pub struct Now {
     pub press: f32,
     /// The pointer, in parts of the layer's sides.
     pub mouse: [f32; 2],
+    /// How far a hand has moved it over the page.
+    pub by: Vec2,
 }
 
 impl Now {
     /// As drawn.
-    pub const REST: Self = Self { enter: f32::INFINITY, time: 0.0, hover: 0.0, press: 0.0, mouse: [0.5; 2] };
+    pub const REST: Self = Self { enter: f32::INFINITY, time: 0.0, hover: 0.0, press: 0.0, mouse: [0.5; 2], by: Vec2::ZERO };
 }
 
 impl Joint {
@@ -58,23 +60,7 @@ impl Joint {
     /// Whether the pointer over the layer `over` is over this one, or over what it goes along with.
     pub fn is_over(&self, page: &Page, over: u32, on: On) -> bool {
         let holds = |node: u32| (node..page.nodes[node as usize].end).contains(&over);
-        holds(self.node) || self.act(on).is_some_and(|act| act.group) && holds(self.host(page))
-    }
-
-    /// What a layer of a group goes along with: the nearest around it that answers the pointer or
-    /// is a component, or else the one it is in.
-    fn host(&self, page: &Page) -> u32 {
-        let parent = page.nodes[self.node as usize].parent;
-        let mut at = parent;
-        while at != NONE {
-            let node = &page.nodes[at as usize];
-            let answers = node.acts.as_ref().is_some_and(|acts| acts.on(On::Hover).is_some() || acts.on(On::Press).is_some());
-            if answers || matches!(node.kind, Kind::Component | Kind::Instance) {
-                return at;
-            }
-            at = node.parent;
-        }
-        if parent == NONE { self.node } else { parent }
+        holds(self.node) || self.act(on).is_some_and(|act| act.group) && holds(host(page, self.node))
     }
 
     /// Whether it still comes in, `age` seconds after it began to.
@@ -88,6 +74,22 @@ impl Joint {
     }
 }
 
+/// What a layer of a group goes along with: the nearest around it that answers the pointer or is a
+/// component, or else the one it is in.
+pub fn host(page: &Page, node: u32) -> u32 {
+    let parent = page.nodes[node as usize].parent;
+    let mut at = parent;
+    while at != NONE {
+        let around = &page.nodes[at as usize];
+        let answers = around.acts.as_ref().is_some_and(|acts| acts.on(On::Hover).is_some() || acts.on(On::Press).is_some());
+        if answers || matches!(around.kind, Kind::Component | Kind::Instance) {
+            return at;
+        }
+        at = around.parent;
+    }
+    if parent == NONE { node } else { parent }
+}
+
 /// A moment to draw without a window.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Take {
@@ -99,15 +101,21 @@ pub struct Take {
 
 impl Take {
     pub fn now(&self, page: &Page, joint: &Joint) -> Now {
-        let pointed = self.hover.is_some() || self.press.is_some();
+        let pointed = self.hover.or(self.press);
+        // Off the middle of what it is over, for what leans to the pointer to be seen to.
+        let mouse = pointed.map_or(Now::REST.mouse, |node| {
+            let over = &page.nodes[node as usize];
+            let own = joint.world.inverse() * over.world * kurbo::Point::new(f64::from(over.w) * 0.72, f64::from(over.h) * 0.3);
+            [own.x as f32 / joint.size[0].max(1.0), own.y as f32 / joint.size[1].max(1.0)]
+        });
         let reach = |on: On, node: Option<u32>| node.filter(|&node| joint.is_over(page, node, on)).map_or(0.0, |_| joint.reach(on, self.at.unwrap_or(f32::MAX)));
         Now {
-            enter: if pointed { f32::INFINITY } else { self.at.unwrap_or(f32::INFINITY) },
+            enter: if pointed.is_some() { f32::INFINITY } else { self.at.unwrap_or(f32::INFINITY) },
             time: self.at.unwrap_or(0.0),
             hover: reach(On::Hover, self.hover.or(self.press)),
             press: reach(On::Press, self.press),
-            // Off the middle, for what leans to the pointer to be seen to.
-            mouse: if pointed { [0.72, 0.3] } else { Now::REST.mouse },
+            mouse,
+            by: Now::REST.by,
         }
     }
 
@@ -275,12 +283,14 @@ pub fn poses(joints: &[Joint], mut now: impl FnMut(&Joint) -> Now) -> Vec<Pose> 
             (pose.shadows[at], pose.paints[at]) = (sample.shadow, sample.paint);
         }
         let above: &Pose = &made[joint.parent as usize];
-        let whole = if lies == REST {
-            turns[joint.parent as usize]
-        } else {
+        let mut whole = turns[joint.parent as usize];
+        if now.by != Now::REST.by {
+            whole = times(&whole, &flat(Affine::translate(now.by)));
+        }
+        if lies != REST {
             let own = times(&times(&flat(joint.world), &lie(&lies, joint.size, now.mouse)), &flat(joint.world.inverse()));
-            times(&turns[joint.parent as usize], &own)
-        };
+            whole = times(&whole, &own);
+        }
         let [(opacity, _), (blur, _), (radius, rounded)] = pulled;
         pose.to = columns(&whole, [blur.max(0.0), above.opacity() * opacity.clamp(0.0, 1.0), radius]);
         pose.back = columns(&inverse(&whole), [rounded, fill.1, stroke.1]);

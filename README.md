@@ -47,7 +47,8 @@ The file is all they share. Agents change it through the CLI, and so does the ap
 - **Move.** Scroll or pinch, or hold the space bar and drag. `⇧1` fits everything, `⇧2` what you picked.
 - **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`).
 - **Pick.** Click a screen, and double-click to go inside it. `⇧` click or drag a box for several; `⌘A` picks all.
-- **Drop and paste.** Drag pictures, GIFs and videos onto the canvas, or paste them, a file or the address of one with `⌘V`. You see where each will go before you let go: in a frame, or as the fill of a shape (`⌥` puts it on top instead). GIFs and videos play in place, muted. `⌘Z` takes back the last one.
+- **Move.** Drag what is picked, by any of it or by its name, and all of it goes along. `esc` puts it back while you hold it, `⌘Z` after. What auto layout places stays, and says so.
+- **Drop and paste.** Drag pictures, GIFs and videos onto the canvas, or paste them, a file or the address of one with `⌘V`. You see where each will go before you let go: in a frame, or as the fill of a shape (`⌥` puts it on top instead). GIFs and videos play in place, muted. `⌘Z` takes back the last thing you did.
 - **Highlight.** `H`, or **Highlight** under what you picked, marks up to 100 layers for your agent, with a light running around each. Then say "round the corners of what I highlighted": no names of pages or layers needed.
 - **Play.** Designs are alive: shaders and loops move, and what you point at or press answers as it will in the product. `P` plays a screen alone, from its entrance; `P` again replays it, `Esc` goes back.
 - **Take it.** `⌘C` copies a PNG, `⌥⌘C` its React code, and `⇧⌘C` a reference that tells an agent which layer you mean. `⌘E` exports a PNG of each thing you picked.
@@ -77,7 +78,7 @@ fastpencil -f shop.fig shot "Hero" -o hero.png --film 8     # what moves, in one
 
 There are 29 shaders, and any program in GLSL, or from Shadertoy, is one more. It runs on the GPU only after it compiles and draws in time: one that never ends is refused, and the design stays as it was. A page with all 29 moving at once keeps 120 frames a second.
 
-The code that `export` writes has linear gradients, glass and shadows. Motion and shaders are not in it yet.
+`export` takes gradients, motion and shaders to React, Tailwind and HTML. Two kinds of shader stay behind, since a page cannot read its own pixels: those that bend their own layer or what is under it.
 
 ## Several agents, one design
 

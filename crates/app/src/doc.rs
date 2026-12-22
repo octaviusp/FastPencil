@@ -10,7 +10,7 @@ use fastpencil_core::edit::{self, Target};
 use fastpencil_core::page::{self, Kind, NONE, Page};
 use fastpencil_core::scene::{self, Glyphs, Scene};
 use fastpencil_core::{FigFile, Result, select};
-use kurbo::{Point, Rect};
+use kurbo::{Affine, Point, Rect, Vec2};
 
 use crate::gpu::{Camera, Gpu, Upload};
 use crate::life::{Life, Touch};
@@ -98,6 +98,22 @@ pub struct Doc {
     /// The last edit on its way in.
     pub motion: Option<Motion>,
     pub life: Life,
+    pub lift: Option<Lift>,
+}
+
+/// Layers in a hand. The page has them where they are by now; what is drawn has not been built
+/// again since they were taken, and shows them there by their pose.
+pub struct Lift {
+    nodes: Vec<u32>,
+    by: Vec2,
+}
+
+/// Where a layer was in what it is in, and where a hand put it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shift {
+    pub layer: u64,
+    pub from: Point,
+    pub to: Point,
 }
 
 pub fn modified(path: &Path) -> Option<SystemTime> {
@@ -118,7 +134,7 @@ impl Doc {
     pub fn open(path: &Path, gpu: &Gpu) -> Result<Self> {
         let Read { file, pages, components, at, page, scene, still } = Read::new(path, None)?;
         let cameras = vec![None; file.doc.index.pages.len()];
-        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, places: HashMap::new(), motion: None, life: Life::default() };
+        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, places: HashMap::new(), motion: None, life: Life::default(), lift: None };
         doc.draw(&scene, gpu);
         Ok(doc)
     }
@@ -155,9 +171,78 @@ impl Doc {
         self.selection.clear();
         self.images.clear();
         self.upload = None;
-        self.life = Life::default();
+        (self.life, self.lift) = (Life::default(), None);
         self.draw(&scene, gpu);
         Ok(())
+    }
+
+    /// Why a layer cannot be moved by hand, if so.
+    fn stays(&self, node: u32) -> Option<String> {
+        let nodes = &self.page.nodes;
+        let layer = &nodes[node as usize];
+        if layer.inside {
+            return Some(format!("{} is part of a copy: move the copy, or change its component", layer.name));
+        }
+        if let Some(&locked) = self.page.ancestry(node).iter().find(|&&at| nodes[at as usize].locked) {
+            return Some(format!("{} is locked", nodes[locked as usize].name));
+        }
+        let above = nodes.get(layer.parent as usize).filter(|above| above.layout.is_some())?;
+        Some(format!("{} is placed by the auto layout of {}", layer.name, above.name))
+    }
+
+    /// Takes what is picked in the hand; says what stays where it is, and why.
+    pub fn lift(&mut self, gpu: &Gpu) -> Option<String> {
+        let picked = &self.selection;
+        // What is in a layer that moves goes along.
+        let outer = |node: &u32| !self.page.ancestry(*node).iter().any(|above| above != node && picked.contains(above));
+        let (stay, nodes): (Vec<u32>, Vec<u32>) = picked.iter().copied().filter(outer).partition(|&node| self.stays(node).is_some());
+        let why = stay.first().and_then(|&node| self.stays(node));
+        if !nodes.is_empty() {
+            self.lift = Some(Lift { nodes, by: Vec2::ZERO });
+            self.redrawn(gpu);
+        }
+        why
+    }
+
+    /// Moves what is in the hand to `by` from where it was taken, in whole pixels of the page.
+    pub fn carry(&mut self, by: Vec2) {
+        let Some(lift) = &mut self.lift else { return };
+        let by = by.round();
+        let step = Affine::translate(by - std::mem::replace(&mut lift.by, by));
+        for &node in &lift.nodes {
+            let parent = self.page.nodes[node as usize].parent;
+            let above = self.page.nodes.get(parent as usize).map_or(Affine::IDENTITY, |above| above.world);
+            let end = self.page.nodes[node as usize].end;
+            self.page.nodes[node as usize..end as usize].iter_mut().for_each(|layer| layer.world = step * layer.world);
+            let layer = &mut self.page.nodes[node as usize];
+            layer.local = above.inverse() * layer.world;
+        }
+        self.life.held = (lift.nodes.clone(), by);
+    }
+
+    /// Lets go of what is in the hand, there; what moved, to be written.
+    pub fn set_down(&mut self, gpu: &Gpu) -> Vec<Shift> {
+        let Some(Lift { nodes, by }) = self.lift.take() else { return Vec::new() };
+        self.redrawn(gpu);
+        if by == Vec2::ZERO {
+            return Vec::new();
+        }
+        let shift = |&node: &u32| {
+            let layer = &self.page.nodes[node as usize];
+            let above = self.page.nodes.get(layer.parent as usize).map_or(Affine::IDENTITY, |above| above.world);
+            let was = above.inverse() * Affine::translate(-by) * layer.world;
+            Shift { layer: layer.guid, from: was.translation().to_point(), to: layer.local.translation().to_point() }
+        };
+        nodes.iter().map(shift).collect()
+    }
+
+    /// Builds what is drawn from the page as it is by now.
+    fn redrawn(&mut self, gpu: &Gpu) {
+        let apart = self.lift.as_ref().map_or(&[][..], |lift| &lift.nodes);
+        let scene = scene::build_apart(&self.file, &self.page, &mut Glyphs::default(), apart);
+        self.still = Still::of(&self.page, &scene);
+        self.life.held = Default::default();
+        self.draw(&scene, gpu);
     }
 
     /// How many layers lie on a page itself.
@@ -288,6 +373,13 @@ impl Doc {
         }
         self.selection = self.found(&picked);
         Ok(())
+    }
+
+    /// Goes back to what the file says.
+    pub fn reread(&mut self, gpu: &Gpu) {
+        if let Ok(read) = Read::new(&self.path, Some(self.page.guid)) {
+            let _ = self.accept(read, gpu, Some(&HashMap::new()));
+        }
     }
 
     /// What is picked, to be found again in another version.

@@ -761,6 +761,12 @@ pub fn record(file: &FigFile, guid: u64) -> Option<Vec<u8>> {
     Some(file.doc.message[index.records[index.find(guid)?].span.range()].to_vec())
 }
 
+/// Where a layer lies in what it is in, as `x` and `y` say it.
+pub fn position(file: &mut FigFile, guid: u64) -> Option<(f64, f64)> {
+    let record = Edit::new(file).now(guid).ok()?;
+    record.transform().map(|at| (at.m02, at.m12))
+}
+
 /// Puts a layer back as it was, unless somebody changed it since it became `after`.
 pub fn put_back(file: &mut FigFile, guid: u64, after: &[u8], before: &[u8]) -> Result<()> {
     let index = &file.doc.index;

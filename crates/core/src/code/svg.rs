@@ -111,7 +111,7 @@ fn textures(layer: &Layer, to_root: Affine, defs: &mut Vec<String>) -> Vec<Strin
     let mut references = Vec::new();
     for (at, paint) in layer.fills.iter().enumerate() {
         let id = format!("p{base}-{at}");
-        let definition = match paint {
+        let definition = match paint.plain() {
             Paint::Gradient { kind, stops, matrix, opacity } => gradient(&id, *kind, stops, *matrix, *opacity),
             Paint::Image { hash, opacity, .. } => Some(pattern(&id, hash, layer, to_root, *opacity)),
             _ => None,
@@ -180,7 +180,9 @@ pub fn drawing(root: &Layer, outlined: bool, css: &dyn Fn(&Layer, &str, Rgba) ->
         }
         // A frame's own fill is its background, which the element's CSS draws.
         let shape = matches!(layer.kind, Kind::Vector | Kind::Ellipse | Kind::Rect);
-        shape.then(|| solid(&layer.fills)).flatten().map(|color| css(layer, "fill", color))
+        // No program runs inside a drawing: its first color stands for it.
+        let shaded = || layer.fills.iter().rev().find_map(|paint| if let Paint::Shader(shader) = paint.plain() { shader.colors.first().copied() } else { None });
+        shape.then(|| solid(&layer.fills).or_else(shaded)).flatten().map(|color| css(layer, "fill", color))
     };
     let (mut defs, mut found) = (Vec::new(), Vec::new());
     parts(root, Affine::IDENTITY, outlined, &color_of, &mut defs, &mut found);

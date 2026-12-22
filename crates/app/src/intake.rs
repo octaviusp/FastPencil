@@ -11,6 +11,7 @@ use fastpencil_core::media::{self, Kind, Media, Refused};
 use fastpencil_core::FigFile;
 use open_pencil_fig::index::guid_string;
 
+use crate::doc::Shift;
 use crate::images::{self, Pixels};
 
 /// More at once would be a mistake.
@@ -54,17 +55,27 @@ pub struct Peek {
 }
 
 /// What a person did to a design, to undo it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Done {
     Put { file: PathBuf, layers: Vec<u64> },
     /// A layer's record as it was, and as it became.
     Filled { file: PathBuf, layer: u64, before: Vec<u8>, after: Vec<u8> },
+    Moved { file: PathBuf, shifts: Vec<Shift> },
+}
+
+impl Done {
+    pub fn file(&self) -> &Path {
+        let (Self::Put { file, .. } | Self::Filled { file, .. } | Self::Moved { file, .. }) = self;
+        file
+    }
 }
 
 pub enum News {
     /// Of a drag, by its number: what one of its things looks like.
     Peek(u64, usize, Peek),
     Put(u64, Result<Done, String>),
+    /// The file, and what became of moving layers in it.
+    Moved(PathBuf, Result<Done, String>),
     Undone(Result<Done, String>),
 }
 
@@ -120,6 +131,16 @@ impl Intake {
             });
             let _turn = turn.lock();
             tell(News::Put(drag, read.into_iter().collect::<Result<Vec<_>, _>>().and_then(|media| put(&file, &place, &items, media))));
+        });
+    }
+
+    /// Writes where layers were put by hand.
+    pub fn shift(&self, file: &Path, shifts: Vec<Shift>) {
+        let (file, turn) = (file.to_owned(), Arc::clone(&self.turn));
+        self.work(move |tell| {
+            let _turn = turn.lock();
+            let done = shift(&file, &shifts).map(|()| Done::Moved { file: file.clone(), shifts });
+            tell(News::Moved(file, done));
         });
     }
 
@@ -272,9 +293,26 @@ fn put(file: &Path, place: &Place, items: &[Item], media: Vec<Media>) -> Result<
     })
 }
 
+/// Puts layers where `shifts` say, all of them or none.
+fn shift(file: &Path, shifts: &[Shift]) -> Result<(), String> {
+    let told = |error: fastpencil_core::Error| error.to_string();
+    let _lock = lock(file).map_err(told)?;
+    let mut design = FigFile::open_to_edit(file).map_err(told)?;
+    place(&mut design, shifts)?;
+    design.save(file).map_err(told)
+}
+
+fn place(design: &mut FigFile, shifts: &[Shift]) -> Result<(), String> {
+    if shifts.iter().any(|shift| design.doc.index.find(shift.layer).is_none()) {
+        return Err("it is gone from the design".into());
+    }
+    let script: String = shifts.iter().map(|Shift { layer, to, .. }| format!("set {} x={} y={}\n", guid_string(*layer), to.x, to.y)).collect();
+    edit::run(design, &script).map(|_| ()).map_err(|error| error.to_string())
+}
+
 fn undo(done: &Done) -> Result<(), String> {
     let told = |error: fastpencil_core::Error| error.to_string();
-    let (Done::Put { file, .. } | Done::Filled { file, .. }) = done;
+    let file = done.file();
     let _lock = lock(file).map_err(told)?;
     let mut design = FigFile::open_to_edit(file).map_err(told)?;
     match done {
@@ -284,6 +322,14 @@ fn undo(done: &Done) -> Result<(), String> {
                 return Err("it is gone already".into());
             }
             edit::run(&mut design, &left.join("\n")).map_err(told)?;
+        }
+        Done::Moved { shifts, .. } => {
+            let there = |at: (f64, f64), to: kurbo::Point| (at.0 - to.x).abs() < 0.01 && (at.1 - to.y).abs() < 0.01;
+            if shifts.iter().any(|shift| edit::position(&mut design, shift.layer).is_some_and(|at| !there(at, shift.to))) {
+                return Err("it was moved since".into());
+            }
+            let back: Vec<Shift> = shifts.iter().map(|&Shift { layer, from, to }| Shift { layer, from: to, to: from }).collect();
+            place(&mut design, &back)?;
         }
         Done::Filled { layer, before, after, .. } => edit::put_back(&mut design, *layer, after, before).map_err(told)?,
     }

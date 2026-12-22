@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::element::Element;
 use super::names::words;
 use super::tailwind::{COLORS, atoms, classes, initial, over_reset};
-use super::variants::{Qualifier, Rendered, Rule};
+use super::variants::{Cue, Host, Qualifier, Rendered, Rule};
 use crate::tokens::Theme;
 
 /// The utilities of each class of a component, by the name the class has in a style sheet.
@@ -24,6 +24,9 @@ struct Voice {
     qualifier: Qualifier,
     /// Whether what must hold is on the element itself, and not on the root around it.
     own: bool,
+    /// The state of an act, and `before:` or `after:` where it is not about the layer itself.
+    cue: Option<Cue>,
+    pseudo: &'static str,
     atom: &'static str,
     value: String,
     important: bool,
@@ -33,7 +36,16 @@ struct Voice {
 
 impl Voice {
     fn at_rest(&self) -> bool {
-        self.qualifier.is_empty()
+        self.qualifier.is_empty() && self.cue.is_none()
+    }
+
+    /// Whether it shows only in a state, of a variant or of an act.
+    fn is_state(&self) -> bool {
+        !self.qualifier.state.is_empty() || self.cue.is_some()
+    }
+
+    fn state(&self) -> &'static str {
+        self.cue.as_ref().map_or("", |cue| cue.state)
     }
 
     fn plain(&self) -> bool {
@@ -42,14 +54,15 @@ impl Voice {
 
     /// Each condition and each hook weighs as much as a class.
     fn weight(&self) -> usize {
-        self.hooks.len() + self.qualifier.when.len() + usize::from(!self.qualifier.state.is_empty()) + self.lift
+        self.hooks.len() + self.qualifier.when.len() + usize::from(!self.qualifier.state.is_empty()) + usize::from(self.cue.is_some()) + self.lift
     }
 
     /// Whether it wins over another whatever order Tailwind gives the two.
     fn beats(&self, other: &Self) -> bool {
         let axes = |voice: &Self| voice.qualifier.when.iter().map(|(attribute, _)| attribute.clone()).collect::<Vec<_>>();
+        let host = |voice: &Self| voice.cue.as_ref().map_or(Host::Own, |cue| cue.host.clone());
         // Tailwind sorts hover, focus, active, and disabled as they are sorted here.
-        let later = || self.class == other.class && self.hooks == other.hooks && self.own == other.own && axes(self) == axes(other) && order(self.qualifier.state) > order(other.qualifier.state);
+        let later = || self.class == other.class && self.hooks == other.hooks && self.own == other.own && axes(self) == axes(other) && host(self) == host(other) && (order(self.qualifier.state), order(self.state())) > (order(other.qualifier.state), order(other.state()));
         match (self.important, other.important) {
             (true, false) => true,
             (false, true) => false,
@@ -62,7 +75,7 @@ impl Voice {
     fn meets(&self, other: &Self) -> bool {
         let (ours, theirs) = (&self.qualifier, &other.qualifier);
         let apart = ours.when.iter().any(|(attribute, value)| theirs.when.iter().any(|(same, against)| same == attribute && against != value));
-        !apart && (ours.state != theirs.state || self.at_rest() != other.at_rest())
+        !apart && (ours.state != theirs.state || self.state() != other.state() || self.at_rest() != other.at_rest())
     }
 }
 
@@ -173,19 +186,19 @@ impl<'a> Cascade<'a> {
             if element.tag == "span" && element.guid == 0 {
                 css.iter_mut().filter(|(_, value)| value == "unset").for_each(|(_, value)| "inherit".clone_into(value));
             }
-            let voice = |(atom, value)| Voice { class: class.to_owned(), hooks: hooks.clone(), qualifier: rule.qualifier.clone(), own: rule.child.is_none(), atom, value, important: false, lift: 0 };
+            let voice = |(atom, value)| Voice { class: class.to_owned(), hooks: hooks.clone(), qualifier: rule.qualifier.clone(), own: rule.child.is_none(), cue: rule.cue.clone(), pseudo: rule.pseudo, atom, value, important: false, lift: 0 };
             voices.extend(atoms(&css).into_iter().map(voice));
         }
         fill_borders(&mut voices, &under);
 
         let first = voices.first().cloned();
-        let mut said: Vec<&'static str> = Vec::new();
-        voices.iter().for_each(|voice| if !said.contains(&voice.atom) { said.push(voice.atom) });
+        let mut said: Vec<(&'static str, &'static str)> = Vec::new();
+        voices.iter().for_each(|voice| if !said.contains(&(voice.pseudo, voice.atom)) { said.push((voice.pseudo, voice.atom)) });
         let combinations = rules.first().map_or_else(Vec::new, |rule| map.combinations(&rule.root));
         let mut out: Vec<Voice> = said
             .into_iter()
-            .flat_map(|atom| {
-                let of = |voices: &[Voice]| voices.iter().filter(|voice| voice.atom == atom).cloned().collect::<Vec<_>>();
+            .flat_map(|said| {
+                let of = |voices: &[Voice]| voices.iter().filter(|voice| (voice.pseudo, voice.atom) == said).cloned().collect::<Vec<_>>();
                 longhand(of(&voices), &of(&under), &combinations)
             })
             .collect();
@@ -194,7 +207,7 @@ impl<'a> Cascade<'a> {
             let text = element.guid != 0 && voices.iter().any(|voice| voice.atom == "font-size");
             for (atom, value) in over_reset(element.tag, text) {
                 if !voices.iter().any(|voice| voice.atom == atom && voice.at_rest()) {
-                    out.push(Voice { qualifier: Qualifier::default(), atom, value, important: false, lift: 0, ..first.clone() });
+                    out.push(Voice { qualifier: Qualifier::default(), cue: None, pseudo: "", atom, value, important: false, lift: 0, ..first.clone() });
                 }
             }
         }
@@ -213,7 +226,7 @@ fn fill_borders(voices: &mut Vec<Voice>, under: &[Voice]) {
     let free: Vec<&'static str> = COLORS.into_iter().filter(|side| !colors.contains(side)).collect();
     let mut groups: Vec<Vec<Voice>> = Vec::new();
     for voice in voices.iter().filter(|voice| COLORS.contains(&voice.atom)) {
-        match groups.iter_mut().find(|group| group[0].qualifier == voice.qualifier) {
+        match groups.iter_mut().find(|group| (&group[0].qualifier, &group[0].cue) == (&voice.qualifier, &voice.cue)) {
             Some(group) => group.push(voice.clone()),
             None => groups.push(vec![voice.clone()]),
         }
@@ -272,7 +285,7 @@ fn longhand(mut voices: Vec<Voice>, under: &[Voice], combinations: &[Vec<(String
     // At rest, then each variant, then each state: a state is never said before what it changes.
     let mut from = 0;
     while from < voices.len() {
-        let alike = |voice: &Voice| voice.qualifier.state == voices[from].qualifier.state && voice.at_rest() == voices[from].at_rest();
+        let alike = |voice: &Voice| voice.qualifier.state == voices[from].qualifier.state && voice.cue == voices[from].cue && voice.at_rest() == voices[from].at_rest();
         let to = from + voices[from..].iter().take_while(|voice| alike(voice)).count();
         let group = &voices[from..to];
         let quiet = |group: &[Voice]| group.iter().all(|voice| loses_to(voice, &out, under).is_empty());
@@ -289,7 +302,8 @@ fn longhand(mut voices: Vec<Voice>, under: &[Voice], combinations: &[Vec<(String
             out.push(voice);
             if restated {
                 // The component's own hover still shows over the look its use gives it.
-                let states = under.iter().filter(|inner| !inner.qualifier.state.is_empty());
+                let said = |inner: &Voice| inner.cue.is_some() && voices.iter().any(|own| own.qualifier.is_empty() && own.state() == inner.state());
+                let states = under.iter().filter(|inner| inner.is_state() && !said(inner));
                 out.extend(states.map(|inner| Voice { class: class.clone(), hooks: hooks.clone(), own: true, important, ..inner.clone() }));
             }
         }
@@ -302,7 +316,8 @@ fn longhand(mut voices: Vec<Voice>, under: &[Voice], combinations: &[Vec<(String
 /// weaker than a state of the component's root, and anything else on it is not.
 fn loses_to<'v>(voice: &Voice, before: &'v [Voice], under: &'v [Voice]) -> Vec<&'v Voice> {
     let own = before.iter().filter(|other| voice.meets(other));
-    let inner = under.iter().filter(|other| !(voice.plain() && !other.qualifier.state.is_empty()));
+    // The use says an act again where it could be hidden.
+    let inner = under.iter().filter(|other| !(voice.plain() && other.is_state() || voice.at_rest() && other.cue.is_some()));
     own.chain(inner).filter(|other| !voice.beats(other)).collect()
 }
 
@@ -311,23 +326,37 @@ fn prefix(voice: &Voice, group: &str) -> String {
     let mut steps: Vec<String> = Vec::new();
     let mut on = |condition: &str| steps.push(if voice.own { format!("{condition}:") } else { format!("group-{condition}/{group}:") });
     for (attribute, value) in &voice.qualifier.when {
-on(&format!("data-[{}={value}]", attribute.trim_start_matches("data-")));
+        on(&format!("data-[{}={value}]", attribute.trim_start_matches("data-")));
     }
     match voice.qualifier.state {
         "" => {}
         "[data-disabled]" => on("data-disabled"),
         state => on(state.trim_start_matches(':')),
     }
+    let state = voice.cue.as_ref().map(|cue| (format!("{}:", cue.state.trim_start_matches(':')), &cue.host));
     // Repeating a condition adds its weight and changes nothing else.
     if voice.hooks.is_empty() {
+        steps.extend(state.map(|(state, host)| if let Host::Class(host) = host { format!("group-{}/{host}:", state.trim_end_matches(':')) } else { state }));
         steps.extend(steps.last().cloned().into_iter().flat_map(|last| std::iter::repeat_n(last, voice.lift)));
-        return steps.concat();
+        return steps.concat() + voice.pseudo;
     }
+    // The state goes after the hook of whose it is.
+    let way = if let Some((_, Host::Way(way))) = &state { Some(way.as_str()) } else { None };
+    let around = way.map(hooks).unwrap_or_default();
+    let shared = voice.hooks.starts_with(&around);
+    if !shared {
+        steps.extend(around.iter().map(|hook| format!("**:data-[part={hook}]:")));
+    } else if way == Some("*") {
+        steps.push("**:".into());
+    }
+    let place = way.map(|_| if shared { around.len() } else { 0 });
     for (at, hook) in voice.hooks.iter().enumerate() {
+        steps.extend(state.iter().filter(|_| place == Some(at)).map(|(state, _)| state.clone()));
         let times = if at + 1 == voice.hooks.len() { voice.lift + 1 } else { 1 };
         steps.push(format!("**:{}", format!("data-[part={hook}]:").repeat(times)));
     }
-    steps.concat()
+    steps.extend(state.iter().filter(|_| place.is_none()).map(|(state, _)| state.clone()));
+    steps.concat() + voice.pseudo
 }
 
 /// The utilities of one element's class.
@@ -341,7 +370,7 @@ fn utilities(voices: &[&Voice], called: bool, group: &str, theme: &Theme) -> Vec
         }
     }
     // Plain classes come first, as Tailwind's formatter has them, then states, then other layers.
-    let place = |voices: &[&Voice]| (voices[0].hooks.len(), order(voices[0].qualifier.state));
+    let place = |voices: &[&Voice]| (voices[0].hooks.len(), order(voices[0].qualifier.state), order(voices[0].state()));
     blocks.sort_by_key(|(prefix, _, voices)| (!prefix.is_empty(), place(voices)));
     let mut out = Vec::new();
     for (prefix, important, voices) in blocks {
@@ -359,13 +388,25 @@ pub fn looks(units: &[Rendered], theme: &Theme) -> Vec<Look> {
     let look = |(map, voices): (&Map, &Option<Vec<Voice>>)| {
         let voices = voices.as_deref().unwrap_or_default();
         let group = words(&map.unit.name).join("-");
-        let grouped = voices.iter().any(|voice| !voice.own && !voice.at_rest());
+        // An element that others go along with is a group: the root, by the name of the component.
+        let named = |class: &str| if map.roots().any(|root| root == class) { group.clone() } else { words(class).join("-") };
+        let along = |voice: &Voice| if let Some(Cue { host: Host::Class(class), .. }) = &voice.cue { Some(class.clone()) } else { None };
+        let mut hosts: BTreeSet<String> = voices.iter().filter_map(along).collect();
+        if voices.iter().any(|voice| !voice.own && !voice.qualifier.is_empty()) {
+            hosts.extend(map.roots().map(str::to_owned));
+        }
+        let voices: Vec<Voice> = voices.iter().cloned().map(|mut voice| {
+            if let Some(Cue { host: Host::Class(class), .. }) = &mut voice.cue {
+                *class = named(class);
+            }
+            voice
+        }).collect();
         let mut look = Look::new();
         for (class, element) in &map.elements {
             let own: Vec<&Voice> = voices.iter().filter(|voice| voice.class == *class).collect();
             let mut list = utilities(&own, element.call.is_some(), &group, theme);
-            if grouped && map.roots().any(|root| root == *class) {
-                list.insert(0, format!("group/{group}"));
+            if hosts.contains(*class) {
+                list.insert(0, format!("group/{}", named(class)));
             }
             look.insert((*class).to_owned(), list.join(" "));
         }
@@ -380,7 +421,7 @@ mod tests {
 
     fn voice(when: &[(&str, &str)], state: &'static str, value: &str) -> Voice {
         let when = when.iter().map(|(name, value)| (format!("data-{name}"), (*value).to_owned())).collect();
-        Voice { class: "root".into(), hooks: Vec::new(), qualifier: Qualifier { when, state }, own: true, atom: "width", value: value.into(), important: false, lift: 0 }
+        Voice { class: "root".into(), hooks: Vec::new(), qualifier: Qualifier { when, state }, own: true, cue: None, pseudo: "", atom: "width", value: value.into(), important: false, lift: 0 }
     }
 
     fn written(voices: &[Voice]) -> String {

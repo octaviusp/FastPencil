@@ -11,16 +11,16 @@ One value lives in one token, one piece of UI in one component, and screens are 
 
 ## Build the kit
 
-Tokens, then components that bind them with `$name`, on a page of their own.
+Tokens, then components that bind them with `$name`, on a page of their own. The values here are gray stand-ins: the kit's look, and which parts it needs, come from the product.
 
 ```bash
 fastpencil new kit.fig
 fastpencil -f kit.fig edit -o /tmp/kit.png - <<'END'
-token "color/accent" #4F46E5 Dark=#A5B4FC
-token "color/on-accent" #FFFFFF Dark=#1E1B4B
+token "color/accent" #222222 Dark=#EEEEEE
+token "color/on-accent" #FFFFFF Dark=#111111
 token "color/danger" #B91C1C Dark=#FCA5A5
-token "color/surface" #FFFFFF Dark=#18181B
-token "color/text" #18181B Dark=#FAFAFA
+token "color/surface" #FFFFFF Dark=#111111
+token "color/text" #111111 Dark=#EEEEEE
 token "space/md" 16
 token "radius/md" 8
 new page "Components"
@@ -57,7 +57,7 @@ END
 ## Change it once
 
 ```bash
-fastpencil -f kit.fig edit 'set "Components/Button" radius=999 padding="14 24"; token "color/accent" #0F766E Dark=#5EEAD4'
+fastpencil -f kit.fig edit 'set "Components/Button" radius=999 padding="14 24"; token "color/accent" #555555 Dark=#BBBBBB'
 fastpencil -f kit.fig edit -o /tmp/dark.png 'dup "Home" name="Home dark" y=700 mode=Dark'
 ```
 
@@ -74,6 +74,6 @@ Files do not follow each other. Start each from the kit **before it has screens*
 
 ```bash
 fastpencil new shop.fig --from kit.fig
-fastpencil -f kit.fig -f shop.fig edit --all 'set "Components/Button" radius=6; token "color/accent" #1D4ED8'
+fastpencil -f kit.fig -f shop.fig edit --all 'set "Components/Button" radius=6; token "color/accent" #333333'
 fastpencil -f kit.fig tokens --css > tokens.css
 ```

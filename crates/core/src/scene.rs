@@ -312,6 +312,8 @@ pub fn outline(words: &mut Vec<u32>, path: &BezPath, even_odd: bool, tolerance: 
 
 struct Build<'a> {
     file: Option<&'a FigFile>,
+    /// The layers that get a pose whether they do something or not.
+    apart: &'a [u32],
     scene: Scene,
     glyphs: &'a mut Glyphs,
 }
@@ -773,7 +775,7 @@ impl Build<'_> {
         }
         let points = |shader: &Arc<Shader>| shader.uses.pointer;
         let pointed = node.filter.as_ref().is_some_and(points) || node.fills.iter().any(|paint| matches!(paint.plain(), Paint::Shader(shader) if points(shader)));
-        if acts.is_empty() && !pointed {
+        if acts.is_empty() && !pointed && !self.apart.contains(&at) {
             return None;
         }
         self.scene.joints.push(Joint { node: at, parent: parent.pose, acts, world: node.world, size: [node.w, node.h], opacity: node.opacity, blur });
@@ -919,9 +921,14 @@ fn others(spot: Spot, node: &Node) -> impl Iterator<Item = (u32, &crate::acts::L
 
 /// Builds the primitives of a page.
 pub fn build(file: &FigFile, page: &Page, glyphs: &mut Glyphs) -> Scene {
+    build_apart(file, page, glyphs, &[])
+}
+
+/// The same, with a pose for each layer of `apart`, to move it without building the page again.
+pub fn build_apart(file: &FigFile, page: &Page, glyphs: &mut Glyphs, apart: &[u32]) -> Scene {
     *glyphs = Glyphs { faces: std::mem::take(&mut glyphs.faces), ..Glyphs::default() };
     let scene = Scene { spans: vec![0..0; page.nodes.len()], ..Scene::default() };
-    let mut build = Build { file: Some(file), scene, glyphs };
+    let mut build = Build { file: Some(file), apart, scene, glyphs };
     for root in page.children(NONE) {
         build.node(page, root, Spot::new(Affine::IDENTITY, u32::MAX), 0);
     }
@@ -1043,7 +1050,7 @@ pub struct Canvas<'a> {
 impl<'a> Canvas<'a> {
     /// Continues a scene the interface rebuilds each frame, keeping its outlines.
     pub fn new(scene: Scene, glyphs: &'a mut Glyphs) -> Self {
-        Self { build: Build { file: None, scene, glyphs } }
+        Self { build: Build { file: None, apart: &[], scene, glyphs } }
     }
 
     pub fn finish(self) -> Scene {

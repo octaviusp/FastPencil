@@ -161,12 +161,12 @@ fn unknown_flag(flag: &str, command: Command) -> String {
 
 /// `300ms` or `1.2s`, in seconds.
 fn moment(text: &str) -> Result<f32, String> {
-    let number = |text: &str| text.trim().parse::<f32>().ok().filter(|number| (0.0..=3600.0).contains(number));
+    let number = |text: &str| text.trim().parse::<f32>().ok();
     let seconds = match text.strip_suffix("ms") {
         Some(ms) => number(ms).map(|ms| ms / 1e3),
         None => number(text.strip_suffix('s').unwrap_or(text)),
     };
-    seconds.ok_or_else(|| format!("--at takes a time, as 300ms or 1.2s, not \"{text}\""))
+    seconds.filter(|seconds| (0.0..=3600.0).contains(seconds)).ok_or_else(|| format!("--at takes a time, as 300ms or 1.2s, not \"{text}\""))
 }
 
 pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -313,6 +313,8 @@ mod tests {
     fn a_picture_can_be_of_a_moment() {
         let args = parsed("shot Card --hover Card/Title --at 300ms -o a.png").unwrap();
         assert_eq!((args.at, args.hover.as_deref()), (Some(0.3), Some("Card/Title")));
+        assert_eq!(parsed("shot Card --at 6000ms -o a.png").unwrap().at, Some(6.0));
+        assert!(parsed("shot Card --at 3601s -o a.png").is_err());
         assert_eq!(parsed("shot Card --film 6 -o a.png").unwrap().film, Some(6));
         for (line, says) in [("shot A --at soon", "300ms"), ("shot A --film 99", "2 to 24"), ("edit x --hover A", "-o <file.png>"), ("tree --film 3", "goes with"), ("animate A", "--film")] {
             assert!(parsed(line).unwrap_err().contains(says), "{line}");

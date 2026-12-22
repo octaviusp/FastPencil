@@ -1,4 +1,5 @@
 use fastpencil_core::live::State;
+use kurbo::Vec2;
 use open_pencil_fig::index::guid_string;
 
 use super::*;
@@ -162,7 +163,8 @@ fn a_box_or_shift_picks_several_which_copy_and_export_together() {
     // Over the canvas a box is about boards, and it is drawn while it lasts.
     drag(&mut viewer, (250.0, 60.0), (1100.0, 1000.0), Mods::default());
     assert_eq!(ids(&viewer), ["Button", "Card", "Board"]);
-    // Within one, about what is in it.
+    // Within one, about what is in it, once that board is no longer picked: it would move.
+    click(&mut viewer, (100.0, 850.0), 1);
     drag(&mut viewer, BOARD, (420.0, 260.0), Mods::default());
     assert_eq!(ids(&viewer), ["Mine"]);
     viewer.mouse_moved(320.0, 920.0);
@@ -800,6 +802,100 @@ fn a_dropped_picture_goes_where_it_was_shown_and_back_out() {
     until(&mut viewer, "undone", |viewer| viewer.doc().unwrap().page.nodes.len() == layers - 1);
     viewer.act(Action::Undo);
     assert!(viewer.toast.as_ref().unwrap().0.starts_with("Nothing"));
+}
+
+/// Where a layer is in what it is in, as the file on the disk has it.
+fn lies(path: &Path, name: &str) -> (f64, f64) {
+    let file = fastpencil_core::FigFile::open(path).unwrap();
+    let page = fastpencil_core::page::build(&file, &fastpencil_core::page::variables(&file), 0).unwrap();
+    let at = page.nodes.iter().find(|node| node.name == name && !node.inside).unwrap().local.translation();
+    (at.x, at.y)
+}
+
+#[test]
+fn what_is_picked_moves_together_and_back() {
+    let path = design("move");
+    let mut viewer = open(&path);
+    drag(&mut viewer, (250.0, 850.0), (1100.0, 1120.0), Mods::default());
+    assert_eq!(ids(&viewer), ["Button", "Card"]);
+    let boxes = |viewer: &Viewer| viewer.doc().unwrap().selected().unwrap();
+    let before = boxes(&viewer);
+    // It is where the hand is while the button is down, and the file has not heard of it.
+    viewer.mouse_down(320.0, 920.0, 1, Mods::default());
+    viewer.mouse_dragged(340.0, 930.0);
+    viewer.mouse_dragged(360.4, 890.2);
+    viewer.animate();
+    assert_eq!(boxes(&viewer), before + Vec2::new(40.0, -30.0));
+    assert!(viewer.marquee().is_none() && lies(&path, "Button") == (2000.0, 800.0));
+    let moved = viewer.doc().unwrap().life.poses.iter().filter(|pose| pose.place([0.0, 0.0]) == [40.0, -30.0]).count();
+    assert!(moved >= 2, "{moved}");
+    // What an agent does meanwhile waits, and is not lost.
+    change(&path, "set Board fill=#00FF00");
+    viewer.follow();
+    assert_eq!(boxes(&viewer), before + Vec2::new(40.0, -30.0));
+    viewer.mouse_up();
+    until(&mut viewer, "written", |viewer| viewer.sent.is_empty() && !viewer.done.is_empty());
+    viewer.follow();
+    assert_eq!((lies(&path, "Button"), lies(&path, "Card")), ((2040.0, 770.0), (2440.0, 770.0)));
+    assert_eq!((boxes(&viewer), ids(&viewer)), (before + Vec2::new(40.0, -30.0), vec!["Button", "Card"]));
+    let green = |viewer: &Viewer| viewer.doc().unwrap().page.nodes.iter().any(|node| node.name == "Board" && matches!(node.fills[..], [fastpencil_core::page::Paint::Solid([0.0, 1.0, 0.0, _])]));
+    assert!(green(&viewer));
+    viewer.act(Action::Undo);
+    until(&mut viewer, "moved back", |viewer| boxes(viewer) == before);
+    assert!(green(&viewer) && lies(&path, "Card") == (2400.0, 800.0));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_name_is_a_handle_and_escape_puts_back() {
+    let path = design("handle");
+    let mut viewer = open(&path);
+    let before = std::fs::read(&path).unwrap();
+    click(&mut viewer, BOARD, 1);
+    let board = viewer.doc().unwrap().selection[0];
+    let place = |viewer: &Viewer| bounds(&viewer.doc().unwrap().page, board).origin();
+    viewer.mark_hits = vec![([300.0, 80.0, 340.0, 95.0], Action::Layer(board))];
+    viewer.mouse_down(310.0, 90.0, 1, Mods::default());
+    viewer.mouse_dragged(410.0, 190.0);
+    assert_eq!(place(&viewer), Point::new(2100.0, 100.0));
+    viewer.key(Key::Escape, Mods::default());
+    viewer.mouse_dragged(450.0, 190.0);
+    viewer.mouse_up();
+    assert!(place(&viewer) == Point::new(2000.0, 0.0) && viewer.sent.is_empty() && picked(&viewer) == "Board");
+    // A click on it goes on being a click.
+    viewer.mouse_down(310.0, 90.0, 1, Mods::default());
+    viewer.mouse_up();
+    assert!(picked(&viewer) == "Board" && std::fs::read(&path).unwrap() == before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn what_cannot_move_says_why_and_the_rest_does() {
+    let path = design("stay");
+    change(&path, "new frame Row in PAGE x=2000 y=1200 w=300 h=100 layout=row fill=#FFFFFF; new rect Cell in Row w=80 h=80 fill=#000000");
+    let mut viewer = open(&path);
+    let node = |viewer: &Viewer, name: &str| viewer.doc().unwrap().page.nodes.iter().position(|node| node.name == name && !node.inside).unwrap() as u32;
+    let (cell, button) = (node(&viewer, "Cell"), node(&viewer, "Button"));
+    viewer.select(Some(cell));
+    viewer.set_camera(Camera { x: 300.0 - 2000.0, y: -900.0, zoom: 1.0 });
+    drag(&mut viewer, (320.0, 320.0), (420.0, 320.0), Mods::default());
+    assert!(viewer.wrong && viewer.toast.as_ref().unwrap().0.contains("auto layout of Row") && viewer.sent.is_empty());
+    // It is the row that says where it is, and the button that goes.
+    viewer.doc_mut().unwrap().selection = vec![cell, button];
+    viewer.set_camera(Camera { x: 300.0 - 2000.0, y: 100.0, zoom: 2.0 });
+    viewer.set_camera(Camera { x: 300.0 - 4000.0, y: 100.0 - 1600.0, zoom: 2.0 });
+    drag(&mut viewer, (320.0, 120.0), (420.0, 120.0), Mods::default());
+    until(&mut viewer, "written", |viewer| viewer.sent.is_empty());
+    assert!(!viewer.wrong && lies(&path, "Button") == (2050.0, 800.0), "{:?}", viewer.toast);
+    // A layer that is gone by then cannot be moved: the page goes back to what the file says.
+    viewer.select(Some(button));
+    viewer.mouse_down(430.0, 120.0, 1, Mods::default());
+    viewer.mouse_dragged(530.0, 120.0);
+    change(&path, "rm \"Board/Mine\"; rm Card; rm Button");
+    viewer.mouse_up();
+    until(&mut viewer, "refused", |viewer| viewer.wrong);
+    assert!(viewer.toast.as_ref().unwrap().0.contains("gone") && viewer.doc().unwrap().page.nodes.iter().all(|node| node.name != "Button"));
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

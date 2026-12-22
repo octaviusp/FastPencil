@@ -2,6 +2,7 @@
 //! "<steps>"`. Steps are what a person does: `click x y`, `add x y` (with ⇧),
 //! `double x y`, `drag x y x y`, `pan x y x y`, `export folder`,
 //! `hold x y file-or-address` and `drop` (as `hold`) for what is dragged in, `paste text`,
+//! `press x y`, `pull x y` and `release` for a drag that stops on the way,
 //! `wheel dx dy`, `pinch f x y`, `move x y`, `key cmd+k`, `type words`, `shot path`. To see edits
 //! come in, `wait ms` follows what agents do meanwhile and `snap path` saves that very moment,
 //! `film folder seconds` all of them. `size w h scale` is the window's.
@@ -137,6 +138,7 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
                 viewer.mouse_moved(x, y);
                 viewer.mouse_down(x, y, 1, Mods::default());
             }
+            ("pull", &[x, y]) => viewer.mouse_dragged(x, y),
             ("release", _) => viewer.mouse_up(),
             ("move", &[x, y]) => viewer.mouse_moved(x, y),
             ("drag" | "pan", &[x, y, to_x, to_y]) => {

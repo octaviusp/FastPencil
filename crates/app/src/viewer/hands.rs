@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fastpencil_core::{edit, highlight, select};
-use kurbo::Point;
+use kurbo::{Point, Vec2};
 
 use super::{Action, Mods, Viewer, hit};
 use crate::carry::{self, Carry, Phase};
@@ -126,6 +126,63 @@ impl Viewer {
         self.refresh();
     }
 
+    /// Keeps what was done, to take it back.
+    fn keep(&mut self, done: Done) {
+        self.done.push(done);
+        if self.done.len() > BACK {
+            self.done.remove(0);
+        }
+    }
+
+    /// Whether what is picked is under a point of the page, on top or in what is.
+    pub(super) fn grabs(&self, point: Point) -> bool {
+        let Some(doc) = self.doc().filter(|doc| !doc.gone) else { return false };
+        let Some(top) = doc.pick(point, false) else { return false };
+        let nodes = &doc.page.nodes;
+        let covers = |node: u32| {
+            let (layer, at) = (&nodes[node as usize], nodes[node as usize].world.inverse() * point);
+            at.x >= 0.0 && at.y >= 0.0 && at.x <= layer.w.into() && at.y <= layer.h.into()
+        };
+        let within = |inner: u32, outer: u32| (outer..nodes[outer as usize].end).contains(&inner);
+        doc.selection.iter().any(|&node| covers(node) && (within(top, node) || within(node, top)))
+    }
+
+    /// Moves what is picked along with the pointer, `by` over the page since it was pressed.
+    pub(super) fn haul(&mut self, by: Vec2, first: bool) {
+        let Some(at) = self.active.filter(|&at| at < self.docs.len()) else { return };
+        if first {
+            let why = self.docs[at].lift(&self.gpu);
+            match why {
+                Some(why) if self.docs[at].lift.is_some() => self.say(format!("{why}, so it stays")),
+                Some(why) => self.fail(why),
+                None => {}
+            }
+            self.let_go();
+        }
+        self.docs[at].carry(by);
+        (self.hover, self.stale) = (None, true);
+    }
+
+    /// Leaves what is in the hand where it is by now or, not `there`, where it was.
+    pub(super) fn set_down(&mut self, there: bool) {
+        for doc in self.docs.iter_mut().filter(|doc| doc.lift.is_some()) {
+            (self.stale, self.panels_stale) = (true, true);
+            if !there {
+                doc.carry(Vec2::ZERO);
+            }
+            let shifts = doc.set_down(&self.gpu);
+            if !shifts.is_empty() {
+                self.sent.push(doc.path.clone());
+                self.intake.shift(&doc.path, shifts);
+            }
+        }
+    }
+
+    /// Whether another version of a file has to wait: what a hand moves would jump back in it.
+    pub(super) fn waits(&self, at: usize) -> bool {
+        self.docs[at].lift.is_some() || self.sent.contains(&self.docs[at].path)
+    }
+
     /// Hears what became of what was dropped, pasted and taken back.
     pub(super) fn receive(&mut self) {
         for news in self.intake.take() {
@@ -137,11 +194,21 @@ impl Viewer {
                         (carry.seen[at].size, carry.seen[at].texture) = (Some(peek.size), texture);
                     }
                 }
-                News::Put(number, Ok(done)) => {
-                    self.done.push(done.clone());
-                    if self.done.len() > BACK {
-                        self.done.remove(0);
+                News::Moved(file, done) => {
+                    if let Some(at) = self.sent.iter().position(|sent| *sent == file) {
+                        self.sent.remove(at);
                     }
+                    match done {
+                        Ok(done) => self.keep(done),
+                        Err(error) => {
+                            // It shows where it is not: the file has the last word.
+                            self.docs.iter_mut().filter(|doc| doc.path == file).for_each(|doc| doc.reread(&self.gpu));
+                            self.fail(format!("Could not move it: {error}"));
+                        }
+                    }
+                }
+                News::Put(number, Ok(done)) => {
+                    self.keep(done.clone());
                     self.landed.push((number, done));
                 }
                 News::Put(number, Err(error)) => {
@@ -152,6 +219,7 @@ impl Viewer {
                     Done::Put { layers, .. } if layers.len() > 1 => "Took them out again",
                     Done::Put { .. } => "Took it out again",
                     Done::Filled { .. } => "Put back what it had",
+                    Done::Moved { .. } => "Moved back",
                 }),
                 News::Undone(Err(error)) => self.fail(format!("Could not undo: {error}")),
             }
@@ -162,12 +230,12 @@ impl Viewer {
     pub(super) fn settle_down(&mut self) {
         let mut waiting = Vec::new();
         for (number, done) in std::mem::take(&mut self.landed) {
-            let (Done::Put { file, .. } | Done::Filled { file, .. }) = &done;
-            let Some(at) = self.docs.iter().position(|doc| doc.path == *file) else { continue };
+            let Some(at) = self.docs.iter().position(|doc| doc.path == done.file()) else { continue };
             let doc = &mut self.docs[at];
             let nodes: Vec<u32> = match &done {
                 Done::Put { layers, .. } => layers.iter().filter_map(|&layer| doc.place(layer)).collect(),
                 Done::Filled { layer, after, .. } => doc.place(*layer).filter(|_| edit::record(&doc.file, *layer).as_ref() == Some(after)).into_iter().collect(),
+                Done::Moved { .. } => continue,
             };
             if nodes.is_empty() {
                 // It is in the next version, unless its page is no longer shown.
@@ -190,10 +258,9 @@ impl Viewer {
     /// Takes back the last thing done from this window.
     pub(super) fn undo(&mut self) {
         let here = self.doc().map(|doc| doc.path.clone());
-        let mine = |done: &Done| matches!(done, Done::Put { file, .. } | Done::Filled { file, .. } if Some(file) == here.as_ref());
-        match self.done.iter().rposition(mine) {
+        match self.done.iter().rposition(|done| Some(done.file()) == here.as_deref()) {
             Some(at) => self.intake.undo(self.done.remove(at)),
-            None => self.say("Nothing dropped or pasted here to undo"),
+            None => self.say("Nothing done here by hand to undo"),
         }
     }
 

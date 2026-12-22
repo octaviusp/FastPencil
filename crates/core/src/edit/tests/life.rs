@@ -150,6 +150,17 @@ fn what_is_in_a_button_goes_with_it() {
 }
 
 #[test]
+fn a_picture_has_the_pointer_over_what_it_names() {
+    let file = made("set Board hover=\"y=1\"; new rect Left in Board x=0 y=0 w=100 h=100; new rect Right in Board x=300 y=0 w=100 h=100");
+    let (page, scene) = scene(&file);
+    let place = |name: &str| page.nodes.iter().position(|node| node.name == name).unwrap() as u32;
+    let board = scene.joints.iter().find(|joint| joint.node == place("Board")).unwrap();
+    let mouse = |name: &str| Take { hover: Some(place(name)), ..Take::default() }.now(&page, board).mouse;
+    assert!(((mouse("Right")[0] - mouse("Left")[0]) * board.size[0] - 300.0).abs() < 0.01);
+    assert!((mouse("Board")[0] - 0.72).abs() < 1e-6 && (mouse("Board")[1] - 0.3).abs() < 1e-6);
+}
+
+#[test]
 fn children_come_in_one_after_another() {
     let file = made("new rect Second in Card w=10 h=10 fill=#000000; set Card enter=\"opacity=0 100ms linear stagger=50ms\"");
     let (page, scene) = scene(&file);
@@ -201,5 +212,19 @@ fn what_is_wrong_says_what_to_write() {
     ] {
         let error = run(&mut file, &format!("set Card {script}")).err().unwrap_or_else(|| panic!("{script} was taken")).to_string();
         assert!(error.contains(says), "{script}: {error}");
+    }
+}
+
+#[test]
+fn a_shape_that_lets_see_through_starts_with_no_gray() {
+    let fills = |looks: &str| {
+        let file = made(&format!("new rect Pane in \"Page 1\" x=400 {looks}"));
+        named(&pages(&file), "Pane")[0].fills.iter().filter(|fill| !matches!(fill, Paint::Shader(_))).count()
+    };
+    for looks in ["shader=glass", "shader=border-beam", "backdrop=12", "shader=\"vec4 paint(vec2 uv) { return behind(uv, 1.0); }\""] {
+        assert_eq!(fills(looks), 0, "{looks}");
+    }
+    for looks in ["", "shader=wobble", "shader=none", "shader=glass fill=#FF0000"] {
+        assert_eq!(fills(looks), 1, "{looks}");
     }
 }

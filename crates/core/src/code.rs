@@ -5,9 +5,12 @@ mod cascade;
 mod element;
 mod html;
 mod layout;
+mod motion;
 mod names;
+mod paints;
 mod props;
 mod react;
+mod shaders;
 mod style;
 mod svg;
 mod tailwind;
@@ -43,6 +46,8 @@ pub struct Generated {
     /// In a stable order: each component's files by name, then what they share.
     pub files: Vec<File>,
     pub components: usize,
+    /// What a page cannot do as it is drawn, by layer.
+    pub notes: BTreeSet<String>,
 }
 
 const RESET: &str = "*, *::before, *::after { box-sizing: border-box; }
@@ -160,7 +165,8 @@ fn trees(file: &FigFile, outline: &Outline, sources: &[&Source]) -> Result<GuidM
         pages.entry(at).or_default().extend(source.variants.iter().map(|(guid, _)| *guid));
     }
     let variables = page::variables(file);
-    let build = |(&at, wanted): (&usize, &Vec<u64>)| page::build(file, &variables, at).map(|page| tree::detach(&page, wanted));
+    let tokens = tree::Tokens::new(&variables);
+    let build = |(&at, wanted): (&usize, &Vec<u64>)| page::build(file, &variables, at).map(|page| tree::detach(&page, wanted, &tokens));
     let built: Vec<Result<Vec<(u64, tree::Layer)>>> = std::thread::scope(|scope| {
         let workers: Vec<_> = pages.iter().map(|page| scope.spawn(move || build(page))).collect();
         workers.into_iter().map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
@@ -278,7 +284,7 @@ fn assets(file: &FigFile, hashes: &BTreeSet<String>, files: &mut Vec<File>) {
 }
 
 fn image_hashes(layer: &tree::Layer, into: &mut BTreeSet<String>) {
-    into.extend(layer.fills.iter().filter_map(|paint| match paint {
+    into.extend(layer.fills.iter().filter_map(|paint| match paint.plain() {
         page::Paint::Image { hash, .. } => Some(hash.clone()),
         _ => None,
     }));
@@ -287,6 +293,11 @@ fn image_hashes(layer: &tree::Layer, into: &mut BTreeSet<String>) {
 
 fn text_file(path: String, contents: String) -> File {
     File { path, contents: contents.into_bytes() }
+}
+
+/// A block after an empty line, or nothing.
+fn spaced(block: String) -> String {
+    if block.is_empty() { block } else { format!("\n{block}") }
 }
 
 /// Code for `targets` (components or any other layers) and the components they use.
@@ -306,6 +317,7 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
     let mut trees = built;
     let mut hashes = BTreeSet::new();
     trees.values().for_each(|layer| image_hashes(layer, &mut hashes));
+    let programs = shaders::Programs::new(trees.values());
 
     let mut units = props::Units { list: Vec::new(), by_variant: GuidMap::default() };
     for source in &list {
@@ -324,7 +336,7 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
         _ => tokens::Theme::default(),
     };
     let names = if language == Language::Tailwind { theme.names.clone() } else { tokens::css_names(&variables) };
-    let sheet = style::Sheet::new(&variables, &names);
+    let sheet = style::Sheet::new(&variables, &names, programs);
     let headings = headings(&sources.outline);
     // What the uses of a component change inside it needs hooks there, before any is written.
     let restyled = parallel(units.list.len(), |at| element::Lowering::new(&units, at, &sheet, &headings).restyled());
@@ -345,12 +357,13 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
         }
     }
 
+    let frames = sheet.frames.name(rendered.iter_mut().flat_map(|unit| &mut unit.rules));
     let looks = if language == Language::Tailwind { cascade::looks(&rendered, &theme) } else { Vec::new() };
     let written = parallel(rendered.len(), |at| {
         let name = &rendered[at].name;
         match language {
             Language::React => {
-                let css = variants::stylesheet(&rendered[at].rules, &str::to_owned);
+                let css = variants::stylesheet(&rendered[at].rules, &str::to_owned) + &spaced(motion::keyframes(rendered[at].rules.iter(), &frames));
                 let mut files = vec![text_file(format!("{name}.tsx"), react::module(&rendered, at, None))];
                 if !css.is_empty() {
                     files.push(text_file(format!("{name}.module.css"), css));
@@ -359,14 +372,14 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
             }
             Language::Tailwind => vec![text_file(format!("{name}.tsx"), react::module(&rendered, at, Some(&looks[at])))],
             Language::Html => {
-                let (html, css) = html::page(&rendered, at);
+                let (html, css) = html::page(&rendered, at, &frames, &sheet.programs);
                 vec![text_file(format!("{name}.html"), html), text_file(format!("{name}.css"), css)]
             }
         }
     });
     let mut files: Vec<File> = written.into_iter().flatten().collect();
     if language == Language::Tailwind {
-        files.push(text_file("theme.css".into(), format!("/* The style sheet of the app: import it once. Tailwind compiles it with the classes it finds. */\n{}", theme.css(&variables))));
+        files.push(text_file("theme.css".into(), format!("/* The style sheet of the app: import it once. Tailwind compiles it with the classes it finds. */\n{}{}", theme.css(&variables), spaced(motion::keyframes(rendered.iter().flat_map(|unit| &unit.rules), &frames)))));
     } else {
         let tokens = tokens::css(&variables);
         let gap = if tokens.is_empty() { "" } else { "\n" };
@@ -376,13 +389,21 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
         let declarations = "declare module '*.module.css' {\n  const classes: Record<string, string>\n  export default classes\n}\n";
         files.push(text_file("css.d.ts".into(), declarations.into()));
     }
+    if language != Language::Html {
+        files.extend(sheet.programs.module().map(|code| text_file("shader.ts".into(), code)));
+        if rendered.iter().flat_map(|unit| &unit.branches).any(|branch| branch.root.leans()) {
+            files.push(text_file("tilt.ts".into(), shaders::tilt()));
+        }
+    }
     assets(file, &hashes, &mut files);
     // An image no output points at is not written.
     let referenced = |path: &str, files: &[File]| files.iter().any(|f| !f.path.starts_with("assets/") && String::from_utf8_lossy(&f.contents).contains(path));
     let unused: BTreeSet<String> = files.iter().filter(|f| f.path.starts_with("assets/") && !referenced(&f.path, &files)).map(|f| f.path.clone()).collect();
     files.retain(|f| !unused.contains(&f.path));
 
-    Ok(Generated { files, components: rendered.len() })
+    let mut notes = BTreeSet::new();
+    rendered.iter().flat_map(|unit| &unit.branches).for_each(|branch| branch.root.notes(&mut notes));
+    Ok(Generated { files, components: rendered.len(), notes })
 }
 
 #[cfg(test)]

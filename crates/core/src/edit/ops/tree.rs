@@ -9,7 +9,18 @@ use super::{Run, Word, fail, meant};
 use crate::edit::{Fields, transform, vector};
 use crate::kiwi::Val;
 use crate::page::Kind;
+use crate::shader::{Shader, parted};
 use crate::Result;
+
+/// Whether a shape is glass, or painted by a shader: the gray one starts with would hide what is
+/// behind it. A shader that is a filter needs something to work on, and keeps it.
+fn is_seen_through(pairs: &[&Word]) -> bool {
+    pairs.iter().filter(|word| word.value != "none").any(|word| match word.key.as_deref() {
+        Some("backdrop") => word.value != "0",
+        Some("shader") => !Shader::written(parted(&word.value).0).is_ok_and(|shader| shader.uses.content),
+        _ => false,
+    })
+}
 
 impl Run<'_, '_> {
     pub(super) fn create(&mut self, shape: &str, name: &str, parent: &str, pairs: &[&Word]) -> Result<()> {
@@ -34,7 +45,7 @@ impl Run<'_, '_> {
                 fields.push(("fillPaints", Some(Val::List(Vec::new()))));
                 fields.push(("frameMaskDisabled", Some(Val::Bool(!self.holds_screens(parent)?))));
             }
-            _ => fields.push(("fillPaints", Some(Val::List(vec![solid([0.85, 0.85, 0.85, 1.0], None)])))),
+            _ => fields.push(("fillPaints", Some(Val::List(if is_seen_through(pairs) { Vec::new() } else { vec![solid([0.85, 0.85, 0.85, 1.0], None)] })))),
         }
         self.edit.add(guid, vec![0], fields);
         let layer = self.record(guid)?;

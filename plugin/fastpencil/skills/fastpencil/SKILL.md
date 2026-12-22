@@ -7,6 +7,8 @@ description: "Design in .fig files with the fastpencil CLI while the person watc
 
 `fastpencil` edits a `.fig`, a PNG shows you the result. Commands take milliseconds: **your turns are the slow part.** Many ops in one script, edit and look in one call (`edit -o`), independent calls together, shared things made once.
 
+**The design is yours.** This page teaches the tool, not a style. Its examples are gray and ordinary on purpose: read them for the syntax. Color, type, layout, tone and motion come from the product, the person and your own idea of both. A look you could give to any product is a first draft.
+
 `fastpencil help` has every key and value, and wins over this page. If the command is missing, say so; do not draw by other means.
 
 ## Start
@@ -24,7 +26,7 @@ fastpencil ws new shop                 # only if there is none: ./shop with shop
 fastpencil open shop/shop.fig          # once a session, so the person can watch
 ```
 
-Pages, components and tokens that are there are the starting point: keep their style.
+Pages, components and tokens that are there are the starting point: keep their style, unless a new one is what they ask for.
 
 ## They watch you draw
 
@@ -50,10 +52,10 @@ fastpencil -w shop components; fastpencil -w shop tokens; fastpencil -w shop tre
 
 ```bash
 fastpencil -w shop -f shop edit -o /tmp/kit.png --bg '#FFFFFF' - <<'END'
-token "color/accent" #4F46E5 Dark=#A5B4FC
-token "color/on-accent" #FFFFFF Dark=#1E1B4B
-token "color/surface" #FFFFFF Dark=#18181B
-token "color/text" #18181B Dark=#FAFAFA
+token "color/accent" #222222 Dark=#EEEEEE
+token "color/on-accent" #FFFFFF Dark=#111111
+token "color/surface" #FFFFFF Dark=#111111
+token "color/text" #111111 Dark=#EEEEEE
 new page "Components"
 new frame "Button" in @1 layout=row padding="12 20" align=center justify=center fill=$color/accent radius=8
 new text "Label" in @2 text="Button" fontSize=14 fontWeight=600 fill=$color/on-accent
@@ -79,19 +81,18 @@ END
 
 ## Effects and motion
 
-They are values like any other, drawn live at 120 fps, and the person hovers them in the viewer or presses `P` to play the screen.
+Light, matter, motion and programs are values like any other. They are drawn live at 120 fps, and the person hovers them in the viewer or presses `P` to play the screen.
 
 ```bash
 fastpencil -w shop -f shop edit - <<'END'
-set "Components/Button" fill="linear 180 in oklch #818CF8 #4F46E5" shadow="0 8 24 #4F46E555, inset 0 1 0 #FFFFFF40" hover="y=-2 scale=1.02 200ms spring" press="scale=0.96 80ms"
-new frame "Hero" in "Screens" x=1520 w=1440 h=600 layout=column gap=24 padding=96 justify=center shader="aurora #07060F #4F46E5 #EC4899 speed=0.5" enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
-new text "Headline" in "Hero" text="Open for orders" fontSize=72 fontWeight=700 fill=#FFFFFF
-use "Button" in "Hero" "Label"="Start"
+set "Components/Button" hover="y=-2 200ms spring" press="scale=0.96 80ms"
+new frame "Closing" in "Screens" x=1520 w=1440 h=600 layout=column padding=96 justify=end enter="opacity=0 y=24 600ms out stagger=90ms" shader="vec4 paint(vec2 uv) { float slat = fract(uv.y * 14.0); float shut = 0.5 + 0.5 * sin(time * 0.3); return vec4(ramp(smoothstep(shut, shut + 0.02, slat)), 1.0); } #222222 #2E2E2E"
+new text "Sign" in "Closing" text="Back at nine" fontSize=72 fontWeight=700 fill=#FFFFFF
 END
-fastpencil -w shop -f shop shot "Hero" -o /tmp/alive.png --film 6
+fastpencil -w shop -f shop shot "Closing" -o /tmp/closing.png --film 6
 ```
 
-`--film 6` is what moves, in one picture; `--hover <node>` a state, `--at 200ms` a moment. A screen that is to feel alive has at least a hover and a press on what is clicked. Invent freely: any GLSL is a fill. Recipes, timings and the 29 shaders: [effects.md](effects.md).
+`--film 6` is all that moves, in one picture; `--hover <node>` a state, `--at 200ms` a moment. Any GLSL you can write is a fill, a filter over a layer, or glass over what is behind. When a design asks for more than color and type, read [effects.md](effects.md): how far each thing goes, and how to come up with one of your own.
 
 ## What they highlighted
 
@@ -117,7 +118,7 @@ fastpencil -w shop -f shop edit 'new image "Hero" in "Home" src="/path/hero.jpg"
 ## Change once, everywhere follows
 
 ```bash
-fastpencil -w shop -f shop edit 'set "Components/Button" radius=999; token "color/accent" #0F766E Dark=#5EEAD4'
+fastpencil -w shop -f shop edit 'set "Components/Button" radius=999; token "color/accent" #555555 Dark=#BBBBBB'
 ```
 
 The reply counts the copies that follow, on every page. Edit the component by its path, never its copies one by one. To delete a dark copy, `rm` the id that `dup` printed: both can have one name. States, dark mode, kits across files: [component-reuse](../component-reuse/SKILL.md).
@@ -126,7 +127,7 @@ The reply counts the copies that follow, on every page. Edit the component by it
 
 For two or more separable parts; one small screen is faster alone.
 
-1. **Prepare alone.** Walk each screen's goal and make all that is shared: tokens (an error color too), buttons, inputs with an error, switches, logo, navbar. What is missing, each agent invents. Look at the kit first.
+1. **Prepare alone.** Find the idea that holds it all together, and say it in a sentence. Walk each screen's goal and make all that is shared: tokens (an error color too), buttons, inputs with an error, switches, logo, navbar. What is missing, each agent invents. Look at the kit first.
 2. **Split:** `team` places an area each, on a page that exists, and prints the line to start each agent with. The same names again print the same areas.
 3. **Start them all in one message.** If the host caps them, add one as each finishes. A cheaper, faster model does well with a concrete prompt.
 4. **Join.** Reports are not proof: `shot` the page and look for one thing drawn two ways, uneven margins, invented colors. Make a component of what two drew alike.
@@ -138,7 +139,7 @@ fastpencil -w shop -f shop team "Cart=1440x900" "Sign in=1440x900" --in "Screens
 ```text
 Design "Cart". Run this first and follow it: fastpencil -f /…/shop.fig brief 1:40     <- the line printed
 Goal: a shopper reviews 3 items and pays. Items on the left, a summary with the total on the right.
-Look: calm and roomy; 32/18/14 type; only the kit's colors.
+Idea: <the sentence that holds the product together>. Colors and type are the kit's; how this screen says it is yours.
 Hardest case: a product name of 60 characters. Show it.
 Do not start agents of your own.
 ```
@@ -153,7 +154,7 @@ Folders never wait for each other. Prepare them all in one call, start the agent
 
 ```bash
 fastpencil ws new blog --from shop/shop.fig      # a copy of the whole file: do it while it is only a kit
-fastpencil -w blog -f blog edit 'rm "Cart"; rm "Sign in"; rm "Home"; token "color/accent" #BE123C Dark=#FDA4AF'
+fastpencil -w blog -f blog edit 'rm "Cart"; rm "Sign in"; rm "Home"; token "color/accent" #333333 Dark=#DDDDDD'
 fastpencil -w blog -f blog team "Article=1440x1600" "Archive=1440x900" --in "Screens"
 fastpencil -w shop -w blog components button     # both, read at once
 fastpencil -w shop -w blog edit --all 'set "Components/Button" radius=6'   # all files change or none does
@@ -166,7 +167,7 @@ fastpencil -w shop -f shop export "Button" "Home" --to react -o ui      # or tai
 fastpencil -w shop -f shop tokens --css > tokens.css
 ```
 
-Name the screens too: what their copies vary becomes props. **Effects are not in the code yet:** see what to write by hand in [effects.md](effects.md#in-code). For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
+Name the screens too: what their copies vary becomes props. Effects, motion and shaders go along; the few that a page cannot do are in [effects.md](effects.md#in-code). For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
 
 ## When it says no
 
@@ -179,7 +180,7 @@ Name the screens too: what their copies vary becomes props. **Effects are not in
 | `instances use this component` | Remove those copies first |
 | `a shader is a function` | Write `vec4 paint(vec2 uv) { … }`, or give the name of one |
 | `copies on other pages` | `mv` the components to another page, or remove those copies |
-| `line 3: …` of a shader | Fix that line; `fastpencil shaders` has the contract |
+| `line 3: …` of a shader | Fix that line; `fastpencil shaders` begins with the contract |
 | `is not installed` | Pick a family that `fastpencil fonts` lists |
 | `no property or text layer in the component is` | Use a layer it lists: its name, not its text |
 | `no file was changed` | Leave out the file that could not take it, or fix it |
@@ -188,6 +189,6 @@ Name the screens too: what their copies vary becomes props. **Effects are not in
 
 **Not in FastPencil:** making variants and properties, vector paths, SVG, per-side strokes, ellipsis. The stock `openpencil` CLI does most, with no agent on that file; or say so. Do not fake them.
 
-**Specialists**, when the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
+**Specialists** check the work, they do not style it: their numbers are defaults, and a deliberate choice that works wins. When the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
 
 **Close out:** `lint`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.

@@ -5,7 +5,7 @@ FastPencil writes for Tailwind 4, checked with 4.3.5 (December 2026). Look at th
 ```bash
 fastpencil new app.fig
 fastpencil -f app.fig edit - <<'END'
-token "color/accent" #4F46E5 Dark=#A5B4FC
+token "color/accent" #222222 Dark=#555555
 new frame "Button" in "Page 1" layout=row padding="12 20" radius=8 fill=$color/accent hover="y=-2 200ms out"
 new text "Label" in "Button" text="Save" fontSize=14 fontWeight=600 fill=#FFFFFF
 component "Button"

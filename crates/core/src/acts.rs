@@ -65,7 +65,7 @@ const EASES: [(&str, Ease); 7] = [
 ];
 
 impl Ease {
-    fn read(word: &str) -> Option<Self> {
+    pub fn read(word: &str) -> Option<Self> {
         let name = word.strip_prefix("ease-").unwrap_or(word);
         if let Some((_, ease)) = EASES.iter().find(|(known, _)| *known == name) {
             return Some(*ease);

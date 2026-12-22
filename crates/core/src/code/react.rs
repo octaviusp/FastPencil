@@ -22,6 +22,9 @@ struct Writer<'a> {
     /// Props and components the module ends up naming: only those are declared.
     used: BTreeSet<String>,
     imports: BTreeSet<String>,
+    /// What it takes of `shader.ts`, and whether it does of `tilt.ts`.
+    shaders: BTreeSet<String>,
+    tilts: bool,
 }
 
 /// An identifier, or a string where the name is not one.
@@ -93,7 +96,7 @@ impl Writer<'_> {
     }
 
     fn open_tag(&mut self, element: &Element, depth: usize, root: Option<&[String]>) -> (String, Vec<String>) {
-        let mut attributes = Vec::new();
+        let mut attributes: Vec<String> = element.note.iter().map(|note| format!("/* {} */", note.replace("*/", "* /"))).collect();
         let name = match &element.call {
             Some(call) => {
                 let name = self.units[call.unit].name.clone();
@@ -101,6 +104,7 @@ impl Writer<'_> {
                 attributes.extend(call.args.iter().map(|(arg, value)| self.argument(arg, value, call.unit, depth)));
                 name
             }
+            None if element.shader.is_some() => "Shader".to_owned(),
             None => element.tag.to_owned(),
         };
         // What the element's class is, as an expression and as an attribute.
@@ -119,6 +123,14 @@ impl Writer<'_> {
             }
             (None, Some((_, attribute))) => attributes.push(attribute),
             (None, None) => {}
+        }
+        if let Some(shader) = &element.shader {
+            self.shaders.extend(["Shader".to_owned(), shader.program.clone()]);
+            attributes.extend(shader.attributes());
+        }
+        if element.tilts && element.call.is_none() {
+            self.tilts = true;
+            attributes.push("onPointerMove={tilt}".into());
         }
         for (key, value) in &element.attributes {
             // The root carries the hook its caller passes, or its own.
@@ -205,6 +217,7 @@ impl Writer<'_> {
             if element.children.is_empty() {
                 return format!("{head}{close}>{text}</{name}>\n");
             }
+            inside.push_str(&format!("{indent}  {text}\n"));
         }
         if let Some(drawing) = &element.drawing {
             drawing.paths.iter().for_each(|path| inside.push_str(&format!("{indent}  {path}\n")));
@@ -324,7 +337,7 @@ fn props(unit: &Rendered, used: &BTreeSet<String>) -> Props {
 /// The module for one component, with its utilities or beside a CSS module.
 pub fn module(units: &[Rendered], at: usize, look: Option<&Look>) -> String {
     let unit = &units[at];
-    let mut writer = Writer { units, look, hooked: unit.hooked, used: BTreeSet::new(), imports: BTreeSet::new() };
+    let mut writer = Writer { units, look, hooked: unit.hooked, used: BTreeSet::new(), imports: BTreeSet::new(), shaders: BTreeSet::new(), tilts: false };
     let body = writer.body(unit);
     let props = props(unit, &writer.used);
 
@@ -336,11 +349,21 @@ pub fn module(units: &[Rendered], at: usize, look: Option<&Look>) -> String {
     for import in writer.imports.iter().filter(|name| **name != unit.name) {
         out.push_str(&format!("import {{ {import} }} from './{import}'\n"));
     }
+    if !writer.shaders.is_empty() {
+        out.push_str(&format!("import {{ {} }} from './shader'\n", writer.shaders.iter().cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if writer.tilts {
+        out.push_str("import { tilt } from './tilt'\n");
+    }
     if look.is_none() && body.contains("styles.") {
         out.push_str(&format!("import styles from './{}.module.css'\n", unit.name));
     }
     if !out.is_empty() {
         out.push('\n');
+    }
+    // Only a component of the browser may listen to the pointer.
+    if writer.tilts {
+        out.insert_str(0, "'use client'\n\n");
     }
     let name = &unit.name;
     out.push_str(&format!("export interface {name}Props {{\n{}}}\n\n", props.fields.concat()));

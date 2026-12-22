@@ -197,6 +197,10 @@ fn code(args: &Args, paths: &[PathBuf], listed: &[Wanted], language: Language, o
                 let dir = if several { dir.join(stem) } else { dir.clone() };
                 write_files(&dir, &generated)?;
                 out.push_str(&format!("{}: {} components, {} files in {}\n", load::name(path), generated.components, generated.files.len(), dir.display()));
+                if !generated.notes.is_empty() {
+                    out.push_str("  not as drawn, for a page cannot do it alone; finish these by hand:\n");
+                    generated.notes.iter().for_each(|note| out.push_str(&format!("  - {note}\n")));
+                }
             }
             None => {
                 if several {
@@ -334,10 +338,10 @@ pub fn shaders(args: &Args, ui: crate::ui::Ui, out: &mut String) -> Result<(), S
         out.push('\n');
         return Ok(());
     }
+    out.push_str(include_str!("shaders.txt"));
     for (name, does, values) in shader::ours() {
         out.push_str(&format!("{}  {does}\n{:14}{}\n", ui.bold(&format!("{name:<12}")), "", ui.dim(&numbers(&values))));
     }
-    out.push_str(include_str!("shaders.txt"));
     Ok(())
 }
 

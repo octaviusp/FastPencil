@@ -19,7 +19,13 @@ const CORNERS: [&str; 4] = ["border-top-left-radius", "border-top-right-radius",
 /// says that no other class sets the same on the element.
 pub fn classes(atoms: Vec<Atom>, variant: &str, important: bool, alone: bool, theme: &Theme) -> Vec<String> {
     let mark = if important { "!" } else { "" };
-    spell(atoms, theme, alone).into_iter().map(|utility| format!("{variant}{utility}{mark}")).collect()
+    let written = |utility: String| {
+        // Who asks for less motion gets what is at its end, and no way there.
+        let still = (utility.starts_with("transition-") && utility != "transition-none").then(|| format!("{variant}motion-reduce:transition-none{mark}"));
+        let safe = if utility.starts_with("animate-[") { "motion-safe:" } else { "" };
+        std::iter::once(format!("{variant}{safe}{utility}{mark}")).chain(still)
+    };
+    spell(atoms, theme, alone).into_iter().flat_map(written).collect()
 }
 
 /// What a longhand holds when nothing sets it, over Tailwind's own reset. Empty where that is up
@@ -27,7 +33,11 @@ pub fn classes(atoms: Vec<Atom>, variant: &str, important: bool, alone: bool, th
 pub fn initial(atom: &str) -> &'static str {
     match atom {
         "width" | "height" | "min-width" | "min-height" | "top" | "left" | "align-self" => "auto",
-        "max-width" | "shadow" | "inset-shadow" | "text-shadow" | "blur" | "backdrop-blur" | "rotate" | "transform" | "text-decoration" | "background-image" => "none",
+        "max-width" | "shadow" | "inset-shadow" | "text-shadow" | "blur" | "backdrop-blur" | "rotate" | "scale" | "transform" | "text-decoration" | "background-image" | "animation" | "transition-property" => "none",
+        "translate-x" | "translate-y" => "0",
+        "mix-blend-mode" | "background-blend-mode" => "normal",
+        "background-clip" => "border-box",
+        "background-repeat" => "repeat",
         "position" => "static",
         "flex" => "0 1 auto",
         "flex-shrink" | "opacity" => "1",
@@ -46,7 +56,7 @@ pub fn initial(atom: &str) -> &'static str {
         "background-position" => "0 0",
         "background-size" => "auto",
         _ if PADDING.contains(&atom) || WIDTHS.contains(&atom) || CORNERS.contains(&atom) => "0",
-        "margin-top" | "margin-left" | "row-gap" | "column-gap" | "outline-width" | "outline-offset" => "0",
+        "margin-top" | "margin-bottom" | "margin-left" | "row-gap" | "column-gap" | "outline-width" | "outline-offset" => "0",
         _ => "",
     }
 }
@@ -133,17 +143,20 @@ impl Atoms {
         let read = |layer: &&str| {
             let parts = split(layer, ' ');
             let slash = parts.iter().position(|part| *part == "/");
-            let place = slash.map_or("0 0", |at| parts[at - 1]).to_owned();
+            let place = slash.map_or_else(|| "0 0".to_owned(), |at| parts[1..at].join(" "));
             // To repeat is what a background does unless told.
-            let size = slash.map_or_else(|| "auto".to_owned(), |at| parts[at + 1..].iter().filter(|part| **part != "repeat").copied().collect::<Vec<_>>().join(" "));
+            let size = slash.map_or_else(|| "auto".to_owned(), |at| parts[at + 1..].iter().filter(|part| !part.ends_with("repeat")).copied().collect::<Vec<_>>().join(" "));
             (parts[0].to_owned(), place, size)
         };
         let read: Vec<(String, String, String)> = images.iter().map(read).collect();
         let list = |of: fn(&(String, String, String)) -> &String| read.iter().map(|layer| of(layer).as_str()).collect::<Vec<_>>().join(", ");
         self.set("background-image", list(|layer| &layer.0));
-        if images.iter().any(|layer| layer.starts_with("url(")) {
+        if images.iter().any(|layer| split(layer, ' ').contains(&"/")) {
             self.set("background-position", list(|layer| &layer.1));
             self.set("background-size", list(|layer| &layer.2));
+        }
+        if images.iter().any(|layer| layer.ends_with(" no-repeat")) {
+            self.set("background-repeat", images.iter().map(|layer| if layer.ends_with(" no-repeat") { "no-repeat" } else { "repeat" }).collect::<Vec<_>>().join(", "));
         }
     }
 
@@ -158,6 +171,19 @@ impl Atoms {
             "border-right" => self.line(&WIDTHS[1..2], "border-style", &COLORS[1..2], value),
             "border-bottom" => self.line(&WIDTHS[2..3], "border-style", &COLORS[2..3], value),
             "border-left" => self.line(&WIDTHS[3..], "border-style", &COLORS[3..], value),
+            "border-color" => self.all(COLORS, [value; 4]),
+            "translate" => {
+                let (x, y) = if let [x, y] = split(value, ' ')[..] { (x, y) } else { ("0", "0") };
+                self.set("translate-x", x);
+                self.set("translate-y", y);
+            }
+            "transition" => {
+                let parts = split(value, ' ');
+                let names = ["transition-property", "transition-duration", "transition-timing-function", "transition-delay"];
+                names.into_iter().zip(parts).for_each(|(name, part)| self.set(name, part));
+            }
+            // What makes a pseudo element be there comes with its variant.
+            "content" if value == "\"\"" => {}
             "outline" => self.line(&["outline-width"], "outline-style", &["outline-color"], value),
             "background" => self.background(value),
             "gap" => {
@@ -185,13 +211,16 @@ impl Atoms {
                 let name = if property == "filter" { "blur" } else { "backdrop-blur" };
                 match blur {
                     Some(radius) => self.set(name, radius),
-                    None if value == "unset" => self.set(name, "none"),
+                    None if matches!(value, "unset" | "none") => self.set(name, "none"),
                     None => self.set(property, value),
                 }
             }
             "transform" => {
                 let turned = value.strip_prefix("rotate(").and_then(|rest| rest.strip_suffix(')')).filter(|angle| !angle.contains('('));
-                self.set("rotate", turned.unwrap_or("none"));
+                // What an act does is besides the turn a layer has.
+                if turned.is_some() || value == "unset" || value.starts_with("matrix(") {
+                    self.set("rotate", turned.unwrap_or("none"));
+                }
                 self.set("transform", if turned.is_some() || value == "unset" { "none" } else { value });
             }
             _ if value == "unset" => self.set(property, undone(property)),
@@ -247,6 +276,9 @@ const TEXTS: [(&str, f32); 13] =
 const BLURS: [(&str, f32); 7] = [("xs", 4.0), ("sm", 8.0), ("md", 12.0), ("lg", 16.0), ("xl", 24.0), ("2xl", 40.0), ("3xl", 64.0)];
 const WEIGHTS: [(&str, &str); 9] =
     [("100", "thin"), ("200", "extralight"), ("300", "light"), ("400", "normal"), ("500", "medium"), ("600", "semibold"), ("700", "bold"), ("800", "extrabold"), ("900", "black")];
+
+/// The curves Tailwind has a word for.
+const EASES: [(&str, &str); 4] = [("ease-linear", "linear"), ("ease-in", "cubic-bezier(0.4, 0, 1, 1)"), ("ease-out", "cubic-bezier(0, 0, 0.2, 1)"), ("ease-in-out", "cubic-bezier(0.4, 0, 0.2, 1)")];
 
 /// The utilities written so far, and the longhands still to write.
 struct Speller<'a> {
@@ -380,7 +412,11 @@ impl Speller<'_> {
 
     fn place(&mut self) {
         self.words("position", &[("absolute", "absolute"), ("relative", "relative"), ("static", "static"), ("fixed", "fixed"), ("sticky", "sticky")]);
-        for (name, prefix) in [("top", "top"), ("left", "left"), ("margin-top", "mt"), ("margin-left", "ml")] {
+        self.words("isolation", &[("isolate", "isolate")]);
+        if let Some(value) = self.take("z-index") {
+            self.out.push(value.strip_prefix('-').map_or_else(|| format!("z-{value}"), |under| format!("-z-{under}")));
+        }
+        for (name, prefix) in [("inset", "inset"), ("top", "top"), ("left", "left"), ("margin-top", "mt"), ("margin-bottom", "mb"), ("margin-left", "ml")] {
             if let Some(value) = self.take(name) {
                 self.out.push(self.length(prefix, &value));
             }
@@ -413,6 +449,30 @@ impl Speller<'_> {
         self.words("flex-shrink", &[("0", "shrink-0"), ("1", "shrink")]);
     }
 
+    /// Milliseconds as Tailwind counts them, or a list of times as it is.
+    fn time(prefix: &str, value: &str) -> String {
+        let whole = value.strip_suffix("ms").map(|time| (time, 1.0)).or_else(|| value.strip_suffix('s').map(|time| (time, 1000.0)));
+        let whole = whole.and_then(|(time, by)| Some(time.parse::<f64>().ok()? * by)).filter(|time| (time - time.round()).abs() < 1e-6);
+        whole.map_or_else(|| format!("{prefix}-[{}]", arbitrary(value)), |time| format!("{prefix}-{}", number(time)))
+    }
+
+    /// How it goes from one state to another.
+    fn transition(&mut self) {
+        if let Some(value) = self.take("transition-property") {
+            self.out.push(if matches!(value.as_str(), "opacity" | "none") { format!("transition-{value}") } else { format!("transition-[{}]", arbitrary(&value)) });
+        }
+        if let Some(value) = self.take("transition-duration") {
+            self.out.push(Self::time("duration", &value));
+        }
+        if let Some(value) = self.take("transition-timing-function") {
+            let word = EASES.iter().find(|(name, curve)| *curve == value && !self.theme.sets(&format!("--{name}"))).map(|(name, _)| (*name).to_owned());
+            self.out.push(word.unwrap_or_else(|| format!("ease-[{}]", arbitrary(&value))));
+        }
+        if let Some(value) = self.take("transition-delay") {
+            self.out.push(Self::time("delay", &value));
+        }
+    }
+
     fn motion(&mut self) {
         self.words("transform-origin", &[("0 0", "origin-top-left"), ("50% 50%", "origin-center")]);
         if let Some(turn) = self.take("rotate") {
@@ -422,6 +482,19 @@ impl Speller<'_> {
                 Some(degrees) if degrees < 0 => format!("-rotate-{}", -degrees),
                 Some(degrees) => format!("rotate-{degrees}"),
                 None => format!("rotate-[{turn}]"),
+            });
+        }
+        for (name, prefix) in [("translate-x", "translate-x"), ("translate-y", "translate-y")] {
+            if let Some(value) = self.take(name) {
+                self.out.push(self.length(prefix, &value));
+            }
+        }
+        if let Some(size) = self.take("scale") {
+            let percent = size.parse::<f64>().ok().map(|size| size * 100.0).filter(|percent| *percent >= 0.0 && (percent - percent.round()).abs() < 1e-6);
+            self.out.push(match percent {
+                _ if size == "none" => "scale-none".into(),
+                Some(percent) => format!("scale-{}", number(percent)),
+                None => format!("scale-[{}]", arbitrary(&size)),
             });
         }
         for (name, prefix) in [("transform", "transform"), ("animation", "animate")] {
@@ -482,6 +555,11 @@ impl Speller<'_> {
             Some(value) => self.out.push(format!("bg-position-[{}]", arbitrary(value))),
             None => {}
         }
+        self.words("background-repeat", &[("no-repeat", "bg-no-repeat"), ("repeat", "bg-repeat"), ("no-repeat, no-repeat, no-repeat, no-repeat", "bg-no-repeat")]);
+        self.words("background-clip", &[("text", "bg-clip-text"), ("border-box", "bg-clip-border")]);
+        if let Some(value) = self.take("background-blend-mode") {
+            if value.contains(',') { self.property("background-blend-mode", &value) } else { self.out.push(format!("bg-blend-{value}")) }
+        }
         self.words("object-fit", &[("cover", "object-cover"), ("contain", "object-contain"), ("fill", "object-fill")]);
     }
 
@@ -538,6 +616,10 @@ impl Speller<'_> {
     }
 
     fn effects(&mut self) {
+        if let Some(value) = self.take("mix-blend-mode") {
+            self.out.push(format!("mix-blend-{value}"));
+        }
+        self.words("pointer-events", &[("none", "pointer-events-none")]);
         if let Some(value) = self.take("opacity") {
             let percent = value.parse::<f64>().ok().map(|share| share * 100.0).filter(|percent| (percent - percent.round()).abs() < 0.001);
             self.out.push(percent.map_or_else(|| format!("opacity-[{}]", arbitrary(&value)), |percent| format!("opacity-{}", number(percent))));
@@ -572,7 +654,7 @@ impl Speller<'_> {
             });
         }
         if let Some(value) = self.take("content") {
-            self.out.push(format!("content-[{}]", arbitrary(&value)));
+            self.out.push(if value == "none" { "content-none".into() } else { format!("content-[{}]", arbitrary(&value)) });
         }
         self.words("outline-style", &[("solid", "outline-solid"), ("dashed", "outline-dashed")]);
         match self.take("text-shadow") {
@@ -595,11 +677,16 @@ fn gradient(image: &str) -> Option<Vec<String>> {
     }
     let (kind, inside) = image.strip_suffix(')')?.split_once("-gradient(")?;
     let parts = split(inside, ',');
-    let (shape, stops) = if kind == "conic" { ("", &parts[..]) } else { (*parts.first()?, &parts[1..]) };
+    let shaped = ["from ", "at "].iter().any(|start| parts.first().is_some_and(|first| first.starts_with(start)));
+    let (shape, stops) = if kind == "conic" && !shaped { ("", &parts[..]) } else { (*parts.first()?, &parts[1..]) };
     let read: Vec<(&str, &str)> = stops.iter().filter_map(|stop| stop.split_once(' ')).collect();
     let head = match kind {
-        "linear" => format!("bg-linear-{}/srgb", shape.strip_suffix("deg")?),
+        "linear" => match shape.strip_suffix("deg")? {
+            degrees if degrees.contains('.') => format!("bg-linear-[{shape}]"),
+            degrees => format!("bg-linear-{degrees}/srgb"),
+        },
         "radial" => format!("bg-radial-[{}]", arbitrary(shape)),
+        "conic" if shaped => format!("bg-conic-[{}]", arbitrary(shape)),
         "conic" => "bg-conic/srgb".into(),
         _ => return None,
     };
@@ -629,6 +716,7 @@ fn spell(atoms: Vec<Atom>, theme: &Theme, alone: bool) -> Vec<String> {
     speller.background(alone);
     speller.text();
     speller.effects();
+    speller.transition();
     // Whatever has no utility is still said.
     for (name, value) in std::mem::take(&mut speller.left) {
         speller.property(name, &value);
@@ -714,8 +802,8 @@ mod tests {
 
     #[test]
     fn nothing_declared_is_lost_and_any_variant_goes_in_front() {
-        assert_eq!(written(&[("mix-blend-mode", "multiply"), ("display", "table cell")]), "[display:table_cell] [mix-blend-mode:multiply]");
+        assert_eq!(written(&[("mix-blend-mode", "multiply"), ("display", "table cell")]), "[display:table_cell] mix-blend-multiply");
         let css: Css = vec![("animation", "spin 1s linear infinite".into()), ("opacity", "0.5".into())];
-        assert_eq!(classes(atoms(&css), "motion-safe:hover:", true, false, &Theme::default()), ["motion-safe:hover:animate-[spin_1s_linear_infinite]!", "motion-safe:hover:opacity-50!"]);
+        assert_eq!(classes(atoms(&css), "hover:", true, false, &Theme::default()), ["hover:motion-safe:animate-[spin_1s_linear_infinite]!", "hover:opacity-50!"]);
     }
 }
