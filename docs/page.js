@@ -1,5 +1,6 @@
 // The programs and the runtime are what `fastpencil export --to html` writes for the design of this page.
-// Only `fit` was added by hand: it lays the pencil in whatever room a narrow screen has left.
+// By hand, for 120 frames a second and any screen: `land` and `sow` draw each of their points once, where the design
+// looks for them in every pixel; `pencil` shades its silhouette alone; and `fit` lays it in the room there is.
 /** Functions that the programs share. */
 const glsl = {
   hash: `float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }`,
@@ -39,43 +40,63 @@ vec4 paint(vec2 uv) {
 }
 `
 
-const land = `// Ground made of points: rows in perspective, lifted by slow waves, higher under the pointer.
-// colors: ground, bone, signal
+/** Ground made of points: rows in perspective, lifted by slow waves. colors: ground, bone, signal */
+const land = {
+  points: ([w, h]) => {
+    // Every point that can be seen: where it is across and how far, in the units of the ground.
+    const step = 0.045
+    const seen = []
+    for (let i = 0; i < 64; i++) {
+      const z = 0.75 + i * 0.055 + i * i * 0.0009
+      const side = Math.ceil(((w / h) * z) / 2 / step) + 1
+      for (let x = -side; x < side; x++) seen.push((x + 0.5) * step, z)
+    }
+    return new Float32Array(seen)
+  },
+  vertex: `
 uniform float horizon = 0.34;
-uniform float lift = 1.0;
-uniform float calm = 1.0;
 uniform float tx = 0.0;
 uniform float tz = 2.6;
+in vec2 point;
+flat out vec3 look_;
 float high(vec2 p) {
-  float t = time * 0.12 * calm;
+  float t = time * 0.12;
   float h = sin(p.x * 1.1 + t) * cos(p.y * 0.9 - t * 0.7) + 0.5 * sin(p.x * 2.3 - p.y * 1.7 + t * 1.3) + 0.25 * sin(p.x * 5.1 + p.y * 3.3);
   // Rings that run out from where the pencil touches.
   float far = length(p - vec2(tx, tz));
-  h += 1.5 * exp(-far * 0.75) * cos(far * 5.0 - time * 1.6 * calm);
-  return h * 0.2 * lift;
+  h += 1.5 * exp(-far * 0.75) * cos(far * 5.0 - time * 1.6);
+  return h * 0.2;
 }
-vec4 paint(vec2 uv) {
-  float wide = size.x / size.y;
-  vec2 q = vec2((uv.x - 0.5) * wide, uv.y - horizon);
-  float lit = 0.0; float hot = 0.0;
-  for (int i = 0; i < 64; i++) {
-    float z = 0.75 + float(i) * 0.055 + float(i * i) * 0.0009;
-    float step = 0.045;
-    float wx = (floor(q.x * z / step) + 0.5) * step;
-    float h = high(vec2(wx, z * 1.6));
-    vec2 at = vec2(wx / z, (0.52 - h) / z - 0.02);
-    float d = length((q - at) * size.y);
-    float near = 1.0 / z;
-    float dot_ = smoothstep(0.55, -0.55, d - (0.55 + 1.25 * near)) * clamp(1.9 * near - 0.1, 0.0, 1.0);
-    lit = max(lit, dot_ * (0.42 + 2.2 * max(h + 0.05, 0.0)));
-    hot = max(hot, dot_ * smoothstep(0.2, 0.3, h));
-  }
-  vec3 c = mix(colors[0].rgb, colors[1].rgb, clamp(lit, 0.0, 1.0));
-  return vec4(mix(c, colors[2].rgb, clamp(hot, 0.0, 1.0)), 1.0);
+void main() {
+  float near = 1.0 / point.y;
+  float h = high(vec2(point.x, point.y * 1.6));
+  look_ = vec3(clamp(1.9 * near - 0.1, 0.0, 1.0), 0.42 + 2.2 * max(h + 0.05, 0.0), smoothstep(0.2, 0.3, h));
+  place_(vec2(point.x * near * size.y / size.x + 0.5, (0.52 - h) * near - 0.02 + horizon), 0.55 + 1.25 * near);
+}`,
+  fragment: `
+flat in vec3 look_;
+void main() {
+  float dot_ = disc() * look_.x;
+  vec3 c = mix(colors[0].rgb, colors[1].rgb, clamp(dot_ * look_.y, 0.0, 1.0));
+  color_ = vec4(mix(c, colors[2].rgb, dot_ * look_.z), 1.0);
+}`,
 }
-`
 
-const pencil = `${glsl.hash}
+const pencil = { vertex: `
+uniform float zoom = 1.0;
+uniform float angle = 0.6;
+uniform float px = 0.0;
+uniform float py = 0.0;
+uniform float grain = 1.0;
+// The least box around the pencil, leaning as it does: from its end to its tip, and a cell more all around.
+void main() {
+  float unit = size.y / (3.3 / zoom);
+  vec2 along = vec2(cos(angle), sin(angle));
+  float more = 12.0 * grain / unit;
+  vec2 corner = vec2(mix(-3.15 - more, 2.95 + more, float(gl_VertexID & 1)), (float(gl_VertexID >> 1) * 2.0 - 1.0) * (0.51 + more));
+  vec2 uv = 0.5 + vec2(px, py) + (along * corner.x + vec2(-along.y, along.x) * corner.y) * unit / size;
+  gl_Position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+}`, program: `${glsl.hash}
 ${glsl.noise}
 ${glsl.rot}
 // A pencil under studio light, read by four machines: cells, dots, contour lines, and the solid thing.
@@ -104,23 +125,30 @@ vec3 pose(vec3 p) {
 }
 // x: light, y: how deep, z: what it is made of. Below 0 light there is nothing.
 vec3 look(vec2 q) {
-  float far = 0.0; float d = 1.0;
-  vec3 eye = vec3(q, -4.0);
+  // Turned once, not at every step: the ray goes to the pencil. It starts where it meets the cylinder around it.
+  mat3 turn = mat3(pose(vec3(1.0, 0.0, 0.0)), pose(vec3(0.0, 1.0, 0.0)), pose(vec3(0.0, 0.0, 1.0)));
+  vec3 eye = turn * vec3(q, -4.0);
+  vec3 ray = turn[2];
+  float a = dot(ray.yz, ray.yz);
+  float b = dot(eye.yz, ray.yz);
+  float room = b * b - a * (dot(eye.yz, eye.yz) - 0.25);
+  if (room <= 0.0) return vec3(-1.0, 0.0, 0.0);
+  room = sqrt(room);
+  float far = (-b - room) / a; float last = (room - b) / a; float d = 1.0;
   for (int i = 0; i < 48; i++) {
-    d = solid(pose(eye + vec3(0.0, 0.0, far)));
-    if (d < 0.002 || far > 8.0) break;
+    d = solid(eye + ray * far);
+    if (d < 0.002) break;
     far += d * 0.9;
+    if (far > last) return vec3(-1.0, 0.0, 0.0);
   }
   if (d > 0.02) return vec3(-1.0, 0.0, 0.0);
-  vec3 p = eye + vec3(0.0, 0.0, far);
-  vec2 e = vec2(0.004, 0.0);
-  vec3 n = normalize(vec3(solid(pose(p + e.xyy)), solid(pose(p + e.yxy)), solid(pose(p + e.yyx))) - solid(pose(p)));
+  vec3 o = eye + ray * far;
+  vec3 n = normalize(vec3(solid(o + turn[0] * 0.004), solid(o + turn[1] * 0.004), solid(o + turn[2] * 0.004)) - solid(o));
   float sweep = 0.5 * sin(time * 0.23);
   vec3 r = reflect(vec3(0.0, 0.0, 1.0), n);
   float key = max(dot(n, normalize(vec3(-0.5 + sweep, -0.8, -0.45))), 0.0);
   float box = smoothstep(0.10, 0.0, abs(r.y + 0.62 + 0.3 * sweep)) * 0.9 + smoothstep(0.30, 0.0, abs(r.x - 0.45)) * 0.35;
   float rim = pow(1.0 - abs(n.z), 3.0);
-  vec3 o = pose(p);
   float travel = pow(0.5 + 0.5 * sin(o.x * 1.25 - time * 0.55 + n.y * 2.2), 5.0);
   float bevel = smoothstep(0.045, 0.0, abs(length(o.yz) - 0.462));
   float made = o.x < -2.5 ? 3.0 : o.x < -2.05 ? 2.0 : lacquer(o) > point(o) ? 0.0 : o.x > 2.28 ? 2.0 : 1.0;
@@ -178,7 +206,7 @@ vec4 paint(vec2 uv) {
   }
   return vec4(color, there);
 }
-`
+` }
 
 const sign = `// The mark of an agent: its marks on its color. 0 dots, 1 lines, 2 cells, 3 rings. colors: the agent, ink
 uniform float kind = 0.0;
@@ -258,41 +286,32 @@ vec4 paint(vec2 uv) {
 }
 `
 
-const sow = `// Seeds sown at the middle by the golden angle. Each new one pushes the rest out, and they swell as they go.
-// colors: seed. Clear around the seeds. The middle may lie outside the layer, which then cuts the disc.
+/** Seeds sown at the middle by the golden angle. Each new one pushes the rest out, and they swell as they go. */
+const sow = {
+  points: 420,
+  vertex: `
 uniform float middle_x = 478.0;
 uniform float middle_y = 58.0;
 uniform float reach = 350.0;
 uniform float seeds = 420.0;
 uniform float pace = 1.5;
 const float P = 0.72;
-vec4 paint(vec2 uv) {
-  vec2 q = uv * size - vec2(middle_x, middle_y);
-  float r = length(q);
-  if (r > reach) return vec4(0.0);
+void main() {
   float c = reach / pow(seeds, P);
   float sown = seeds + time * pace;
   float newest = floor(sown);
-  float young = sown - newest;
-  float here = pow(r / c, 1.0 / P);
-  float span = 1.1 * sqrt(2.0 * here / P) + 3.0;
-  float first = max(floor(here - span), 0.0);
-  float on = 0.0;
-  for (int i = 0; i < 90; i++) {
-    float j = first + float(i);
-    float age = j + young;
-    if (age > here + span || age > seeds) break;
-    float a = fract((newest - j) * 0.38196601) * 6.2831853;
-    float far = c * pow(age, P);
-    float room = sqrt(2.0 * far * P * far / max(age, 0.01));
-    float bead = room * mix(0.42, 0.74, age / seeds) * smoothstep(0.0, 3.0, age) * smoothstep(seeds, seeds * 0.97, age);
-    bead = min(bead, reach - far);
-    float d = length(q - vec2(cos(a), sin(a)) * far) - bead;
-    on = max(on, smoothstep(0.6, -0.6, d) * step(0.3, bead));
-  }
-  return vec4(colors[0].rgb, on);
+  float j = float(gl_VertexID);
+  float age = j + sown - newest;
+  float a = fract((newest - j) * 0.38196601) * 6.2831853;
+  float far = c * pow(age, P);
+  float room = sqrt(2.0 * far * P * far / max(age, 0.01));
+  float bead = room * mix(0.42, 0.74, age / seeds) * smoothstep(0.0, 3.0, age) * (1.0 - smoothstep(seeds * 0.97, seeds, age));
+  bead = min(bead, reach - far);
+  place_((vec2(middle_x, middle_y) + vec2(cos(a), sin(a)) * far) / size, bead < 0.3 ? -1.0 : bead);
+}`,
+  fragment: `
+void main() { float on = disc(); color_ = vec4(colors[0].rgb * on, on); }`,
 }
-`
 
 const VERTEX = `#version 300 es
 void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }`
@@ -330,52 +349,91 @@ void main() { vec4 made = vec4(0.0); vec2 uv = place_(); mainImage(made, vec2(uv
 /** A number of a program, with its usual value. */
 const NUMBER = /uniform\s+(?:(?:highp|mediump|lowp)\s+)?float\s+(\w+)\s*=\s*([-+.\de]+)f?\s*;/g
 
+/** Points spill over the edge of the canvas by this much, so that none goes out before all of it has left. */
+const SPILL = 40
+
+/** For programs made of points: a vertex puts one with `place_`, from 0 to 1, right and down, with its radius. */
+const POINT = `
+flat out vec2 disc_;
+uniform float dense_;
+void place_(vec2 uv, float radius) {
+  float wide = 2.0 * (radius + 0.6) + 1.0;
+  disc_ = vec2(radius, wide);
+  vec2 at = (uv * size + ${SPILL}.0) / (size + ${2 * SPILL}.0);
+  gl_Position = radius < 0.0 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+  gl_PointSize = wide * dense_;
+}
+`
+const DISC = `
+flat in vec2 disc_;
+float disc() { return 1.0 - smoothstep(-0.55, 0.55, length(gl_PointCoord - 0.5) * disc_.y - disc_.x); }
+`
+
 /** The second shown to who asks for less motion. */
 const STILL = 4
 
 const layers = new Set()
 const LIMIT = 8192
 let gl = null
-let linked = new Map()
+const programs_ = new WeakMap()
 let frame = 0
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
-/** The one WebGL context of the page: browsers allow only a few. */
+/** A context that the system took away comes back with nothing in it. */
+function survive(gl) {
+  gl.canvas.addEventListener('webglcontextlost', (event) => event.preventDefault())
+  gl.canvas.addEventListener('webglcontextrestored', () => {
+    programs_.delete(gl)
+    for (const layer of layers) {
+      layer.stale = true
+      layer.points = layer.buffer = undefined
+    }
+    wake()
+  })
+}
+
+/** The WebGL context that small layers share: browsers allow only a few. Large ones have their own, and no copy. */
 function context() {
   if (gl) return gl
   const canvas = document.createElement('canvas')
   gl = canvas.getContext('webgl2', { antialias: false, depth: false })
-  canvas.addEventListener('webglcontextlost', (event) => event.preventDefault())
-  canvas.addEventListener('webglcontextrestored', () => {
-    linked = new Map()
-    for (const layer of layers) layer.stale = true
-    wake()
-  })
+  survive(gl)
   return gl
 }
 
-function link(gl, source) {
+function link(gl, look) {
+  if (!programs_.has(gl)) programs_.set(gl, new Map())
+  const linked = programs_.get(gl)
+  const { program: source = look.fragment, vertex } = look
   const known = linked.get(source)
   if (known !== undefined) return known
   const program = gl.createProgram()
-  const parts = [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, HEAD + source.replace(NUMBER, 'uniform float $1;') + (/\bmainImage\b/.test(source) ? TOY : PAINT)]]
-  for (const [type, text] of parts) {
+  const plain = (text) => text.replace(NUMBER, 'uniform float $1;')
+  const top = HEAD.replace('out vec4 color_;', '')
+  const parts = [
+    [gl.VERTEX_SHADER, vertex ? top + (look.points ? POINT : '') + plain(vertex) : VERTEX],
+    [gl.FRAGMENT_SHADER, HEAD + (look.points ? DISC + source : plain(source) + (/\bmainImage\b/.test(source) ? TOY : PAINT))],
+  ]
+  const shaders = parts.map(([type, text]) => {
     const shader = gl.createShader(type)
     gl.shaderSource(shader, text)
     gl.compileShader(shader)
     gl.attachShader(program, shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) console.warn(gl.getShaderInfoLog(shader))
-  }
+    return shader
+  })
   gl.linkProgram(program)
-  const made = gl.getProgramParameter(program, gl.LINK_STATUS) ? { program, places: new Map() } : null
+  const fine = gl.getProgramParameter(program, gl.LINK_STATUS)
+  if (!fine && !gl.isContextLost()) console.warn(...shaders.map((shader) => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(program))
+  const made = fine ? { program, places: new Map() } : null
   linked.set(source, made)
   return made
 }
 
+let inks
 /** A color of CSS, a token too, as four numbers from 0 to 1. */
 function rgba(canvas, color) {
   const token = /^var\((--[^)]+)\)$/.exec(color)
-  const pen = canvas.getContext('2d')
+  const pen = (inks ??= document.createElement('canvas').getContext('2d'))
   pen.fillStyle = token ? getComputedStyle(canvas).getPropertyValue(token[1]).trim() : color
   const read = String(pen.fillStyle)
   if (read[0] === '#') return [1, 3, 5].map((at) => parseInt(read.slice(at, at + 2), 16) / 255).concat(1)
@@ -385,7 +443,7 @@ function rgba(canvas, color) {
 /** Runs the program of a layer over its own part of the shared canvas, `top` pixels down. */
 function run(gl, layer, top, now) {
   const { canvas, look, mouse } = layer
-  const linked = link(gl, look.program)
+  const linked = link(gl, look)
   if (!linked) return
   const { program, places } = linked
   const at = (name) => {
@@ -417,7 +475,44 @@ function run(gl, layer, top, now) {
   gl.uniform1f(at('iTimeDelta'), 1 / 60)
   gl.uniform4f(at('iMouse'), mouse[0] * w, (1 - mouse[1]) * h, 0, 0)
   for (const [name, value] of layer.numbers) gl.uniform1f(at(name), value)
-  gl.drawArrays(gl.TRIANGLES, 0, 3)
+  if (look.points) scatter(gl, layer, program, at)
+  else if (look.vertex) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+  else gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+
+/** Draws the points of a layer that has its own context. Where two meet, the brighter one is seen. */
+function scatter(gl, layer, program, at) {
+  const { canvas, look, size } = layer
+  const dense = canvas.width / size[0]
+  const spill = SPILL * dense
+  let count = look.points
+  if (typeof count === 'function') {
+    if (!layer.points) {
+      layer.points = look.points(size)
+      gl.bindBuffer(gl.ARRAY_BUFFER, (layer.buffer ??= gl.createBuffer()))
+      gl.bufferData(gl.ARRAY_BUFFER, layer.points, gl.STATIC_DRAW)
+      const point = gl.getAttribLocation(program, 'point')
+      gl.enableVertexAttribArray(point)
+      gl.vertexAttribPointer(point, 2, gl.FLOAT, false, 0, 0)
+    }
+    count = layer.points.length / 2
+  }
+  gl.viewport(-spill, -spill, canvas.width + 2 * spill, canvas.height + 2 * spill)
+  gl.uniform1f(at('dense_'), dense)
+  gl.enable(gl.BLEND)
+  gl.blendEquation(gl.MAX)
+  gl.drawArrays(gl.POINTS, 0, count)
+}
+
+/** Draws a layer that has a context of its own, straight to the page. */
+function alone(layer, now) {
+  const { gl, colors } = layer
+  if (gl.isContextLost()) return
+  // Clear, or the ground of the layer when nothing is seen through it.
+  const [r, g, b] = layer.look.ground ? colors?.[0] ?? rgba(layer.canvas, layer.look.colors[0]) : [0, 0, 0]
+  gl.clearColor(r, g, b, layer.look.ground ? 1 : 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  run(gl, layer, 0, now)
 }
 
 /** Draws layers one under another on the shared canvas, then each on its own. */
@@ -497,6 +592,10 @@ function tick(now) {
     again ||= moves || nears
     if (!moves && !nears && !layer.stale) continue
     layer.stale = false
+    if (layer.gl) {
+      alone(layer, still ? STILL : now / 1000)
+      continue
+    }
     if (batch.length && height + layer.canvas.height > LIMIT) {
       draw(gl, batch, still ? STILL : now / 1000)
       batch = []
@@ -557,10 +656,12 @@ function watch() {
       if (layer.look.fit) layer.numbers = numbers(layer.look, layer.look.fit(layer.canvas, layer.size))
       layer.canvas.width = Math.min(Math.round(w * dense), LIMIT)
       layer.canvas.height = Math.min(Math.round(h * dense), LIMIT)
-      layer.corners = layer.mask = undefined
+      layer.corners = layer.mask = layer.points = undefined
       layer.stale = true
     }
-    wake()
+    // A canvas is empty once its size changes: drawn now, it is never seen so.
+    cancelAnimationFrame(frame)
+    tick(performance.now())
   })
   document.addEventListener('visibilitychange', wake)
   document.fonts.ready.then(restyle)
@@ -571,7 +672,8 @@ function watch() {
 
 /** What a program's numbers are here: those given now, those of the design, or the usual. */
 function numbers(look, now = {}) {
-  return Array.from(look.program.matchAll(NUMBER), ([, name, usual]) => [name, now[name] ?? look.numbers?.[name] ?? parseFloat(usual)])
+  const source = (look.vertex ?? '') + (look.program ?? '')
+  return Array.from(source.matchAll(NUMBER), ([, name, usual]) => [name, now[name] ?? look.numbers?.[name] ?? parseFloat(usual)])
 }
 
 /** The numbers that lay the whole pencil from corner to corner of its box, for where the style asks with `--fit`. */
@@ -593,6 +695,13 @@ function fit(canvas, [w, h]) {
   }
 }
 
+/** A context of its own, for a large layer. */
+function own(canvas, look) {
+  const gl = canvas.getContext('webgl2', { alpha: !look.ground, antialias: false, depth: false, powerPreference: 'high-performance' })
+  if (gl) survive(gl)
+  return gl
+}
+
 /** Paints a canvas for as long as it is there; the function returned lets go of it. */
 function paint(canvas, look) {
   const host = canvas.parentElement
@@ -600,7 +709,8 @@ function paint(canvas, look) {
     canvas,
     look,
     numbers: numbers(look),
-    timed: /\b(time|iTime|iFrame|iTimeDelta)\b/.test(look.program),
+    gl: look.vertex && own(canvas, look),
+    timed: /\b(time|iTime|iFrame|iTimeDelta)\b/.test((look.vertex ?? '') + look.program),
     size: [1, 1],
     mouse: [0.5, 0.5],
     hover: 0,
@@ -637,7 +747,8 @@ function paint(canvas, look) {
 const programs = { icon, land, pencil, sign, wordmark, race, sow }
 for (const canvas of document.querySelectorAll('canvas[data-shader]')) {
   const look = JSON.parse(canvas.dataset.shader)
-  paint(canvas, { ...look, program: programs[look.program], fit: look.program === 'pencil' && fit })
+  const program = programs[look.program]
+  paint(canvas, { ...look, ...(program.vertex ? { program: undefined, ...program } : { program }), ground: look.program === 'land', fit: look.program === 'pencil' && fit })
 }
 
 for (const button of document.querySelectorAll('[data-copy]')) {

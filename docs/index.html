@@ -23,8 +23,8 @@
   </head>
   <body>
     <header class="hero">
-      <div class="land"><canvas data-shader='{"program":"land","colors":["var(--ground)","var(--bone)","var(--signal)"],"numbers":{"horizon":0.42,"tx":0.007,"tz":1.92}}' data-dense="1.5" aria-hidden="true"></canvas></div>
-      <div class="pencil"><canvas data-shader='{"program":"pencil","colors":["var(--ground)","var(--bone)","var(--signal)","var(--deep)","var(--cyan)"],"numbers":{"zoom":0.88,"shift":0.1,"angle":2.52,"px":0.375,"py":-0.063}}' data-dense="1.5" aria-hidden="true"></canvas></div>
+      <div class="land"><canvas data-shader='{"program":"land","colors":["var(--ground)","var(--bone)","var(--signal)"],"numbers":{"horizon":0.42,"tx":0.007,"tz":1.92}}' aria-hidden="true"></canvas></div>
+      <div class="pencil"><canvas data-shader='{"program":"pencil","colors":["var(--ground)","var(--bone)","var(--signal)","var(--deep)","var(--cyan)"],"numbers":{"zoom":0.88,"shift":0.1,"angle":2.52,"px":0.375,"py":-0.063}}' aria-hidden="true"></canvas></div>
       <nav>
         <a class="wordmark" href="./" aria-label="FastPencil"><canvas data-shader='{"program":"wordmark","colors":["var(--bone)","var(--signal)"]}' aria-hidden="true"></canvas></a>
         <a class="jump" href="#speed">Speed</a>
@@ -78,7 +78,7 @@
     <section id="parallel">
       <h2>Four agents drew this page</h2>
       <p class="say">At the same time, in FastPencil. This is the recording.</p>
-      <video src="promo.mp4" poster="poster.jpg" width="1920" height="1080" controls muted loop playsinline preload="none" aria-label="Four agents draw this page at once in FastPencil, each in its own area, color and marks"></video>
+      <video src="promo.mp4" poster="poster.webp" width="1920" height="1080" controls muted loop playsinline preload="none" aria-label="Four agents draw this page at once in FastPencil, each in its own area, color and marks"></video>
       <div class="three">
         <p><strong>An area each</strong> An agent cannot change anything outside its own, whatever its script says.</p>
         <p><strong>No edit is lost</strong> Edits that arrive at once take turns, in milliseconds.</p>
@@ -87,7 +87,7 @@
     </section>
 
     <footer id="clone">
-      <div class="seeds"><canvas data-shader='{"program":"sow","colors":["var(--ink)"]}' data-dense="1.5" aria-hidden="true"></canvas></div>
+      <div class="seeds"><canvas data-shader='{"program":"sow","colors":["var(--ink)"]}' aria-hidden="true"></canvas></div>
       <h2>Clone it.<br>It’s yours.</h2>
       <div class="two">
         <div><h3>In a terminal</h3><div class="line"><b aria-hidden="true">$</b><code>git clone --depth 1 https://<wbr>github.com/<wbr>octaviusp/<wbr>FastPencil ~/.fastpencil &amp;&amp; ~/.fastpencil/<wbr>scripts/install.sh</code><button type="button" data-copy="git clone --depth 1 https://github.com/octaviusp/FastPencil ~/.fastpencil &amp;&amp; ~/.fastpencil/scripts/install.sh" aria-label="Copy the command" aria-live="polite">Copy</button></div></div>
