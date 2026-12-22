@@ -488,7 +488,7 @@ impl Build<'_> {
         let (w, h) = (place.width() as f32, place.height() as f32);
         let key = (self.glyphs.face(font), glyph);
         let paint = self.glyphs.pictures.get(&key).copied().unwrap_or_else(|| {
-            let picture = Paint::Image { hash: format!("{EMOJI}{glyph}"), fit: Fit::Stretch, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], opacity: 1.0, size: [w, h] };
+            let picture = Paint::Image { hash: format!("{EMOJI}{glyph}"), fit: Fit::Stretch, matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], opacity: 1.0, size: [w, h], video: false };
             let made = self.paint(&picture, w, h);
             self.glyphs.pictures.insert(key, made);
             made
@@ -798,9 +798,9 @@ impl<'a> Canvas<'a> {
     }
 
     /// A stored image, with its corner at a point.
-    pub fn image(&mut self, picture: u32, (x, y): (f32, f32), [w, h]: [f32; 2], radius: f32, clip: u32) {
+    pub fn image(&mut self, picture: u32, (x, y): (f32, f32), [w, h]: [f32; 2], radius: f32, opacity: f32, clip: u32) {
         let spot = Self::spot(Affine::translate((f64::from(x), f64::from(y))), clip);
-        self.build.push(spot, kind::BOX, [0.0, 0.0, w, h], [radius; 4], [0.0; 2], 0, (picture, 2, 1.0));
+        self.build.push(spot, kind::BOX, [0.0, 0.0, w, h], [radius; 4], [0.0; 2], 0, (picture, 2, opacity));
     }
 
     /// One line of shaped glyphs from its baseline.

@@ -4,7 +4,7 @@
 use crate::select;
 use crate::Error;
 
-const KEYS: &str = "x y w h fill stroke strokeWidth radius opacity visible clip shadow name text font fontSize fontWeight lineHeight letterSpacing textAlign layout gap padding align justify mode";
+const KEYS: &str = "x y w h fill src fit stroke strokeWidth radius opacity visible clip shadow name text font fontSize fontWeight lineHeight letterSpacing textAlign layout gap padding align justify mode";
 
 /// Other names for our keys, without case, dashes or underscores.
 const KEY: [(&str, &str); 23] = [
@@ -44,7 +44,8 @@ const VERB: [(&str, &str); 8] = [
     ("rm", "delete remove del"),
 ];
 
-const SHAPE: [(&str, &str); 4] = [
+const SHAPE: [(&str, &str); 5] = [
+    ("image", "img picture photo video gif movie media"),
     ("frame", "div box group section container view stack card row column autolayout"),
     ("rect", "rectangle square line divider"),
     ("ellipse", "circle oval"),
@@ -71,7 +72,9 @@ pub(super) fn key(word: &str) -> Error {
         side if side.starts_with("margin") => "there are no margins: use the parent's gap and padding".into(),
         "minwidth" | "maxwidth" | "minheight" | "maxheight" => "sizes have no limits: w and h take a number, hug or fill".into(),
         "zindex" | "order" => "order is that of the layers: mv <node> in <parent> at=0 puts it first, below the rest".into(),
-        "src" | "image" | "backgroundimage" | "icon" => "images are not made here: draw a frame with a fill in its place, and say so".into(),
+        "image" | "backgroundimage" | "url" | "href" | "path" | "file" => "a picture or a video is src=\"/path/photo.png\", or an https address".into(),
+        "icon" => "there are no icons to name: give a picture with src=".into(),
+        "objectfit" | "scalemode" => "it is fit here: cover, contain, stretch or tile".into(),
         "rotation" | "rotate" | "transform" => "layers are not turned here".into(),
         "" => "a key comes before the =, with no space between: gap=8".into(),
         _ => match ours(&KEY, word) {
@@ -85,7 +88,7 @@ pub(super) fn key(word: &str) -> Error {
 /// The error for an op there is not.
 pub(super) fn verb(word: &str) -> Error {
     match ours(&VERB, word) {
-        Some("new") => Error::Edit(format!("no op \"{word}\": write new <frame|rect|ellipse|text> \"<name>\" in <node> key=value ...")),
+        Some("new") => Error::Edit(format!("no op \"{word}\": write new <frame|rect|ellipse|text|image> \"<name>\" in <node> key=value ...")),
         Some(own) => Error::Edit(format!("no op \"{word}\": it is {own} here")),
         None if plain(word) == "undo" => Error::Edit("there is no undo: set back what changed, or take the copy you made of the file".into()),
         None => select::unknown("op", word, super::VERBS),
@@ -96,11 +99,11 @@ pub(super) fn verb(word: &str) -> Error {
 pub(super) fn shape(word: &str) -> Error {
     match ours(&SHAPE, word) {
         Some(own) => Error::Edit(format!("no shape \"{word}\": it is {own} here")),
-        None if matches!(plain(word).as_str(), "image" | "img" | "icon" | "vector" | "svg" | "path") => {
-            Error::Edit(format!("no shape \"{word}\": images and vectors are not made here; there is frame, rect, ellipse, text, page"))
+        None if matches!(plain(word).as_str(), "icon" | "vector" | "svg" | "path") => {
+            Error::Edit(format!("no shape \"{word}\": vectors are not made here; there is frame, rect, ellipse, text, image, page"))
         }
         None if matches!(plain(word).as_str(), "component" | "button") => Error::Edit(format!("no shape \"{word}\": make a frame, then component \"<name>\"; copies of it are placed with use")),
-        None => select::unknown("shape", word, ["frame", "rect", "ellipse", "text", "page"]),
+        None => select::unknown("shape", word, ["frame", "rect", "ellipse", "text", "image", "page"]),
     }
 }
 
@@ -152,7 +155,7 @@ mod tests {
         assert!(key("gpa").to_string().contains("did you mean \"gap\""));
         assert!(key("paddingLeft").to_string().contains("top right bottom left"));
         assert!(verb("delete").to_string().ends_with("it is rm here") && verb("sett").to_string().contains("\"set\""));
-        assert!(shape("div").to_string().ends_with("it is frame here") && shape("image").to_string().contains("not made here"));
+        assert!(shape("div").to_string().ends_with("it is frame here") && shape("video").to_string().ends_with("it is image here"));
         assert!(choice("layout", "horizontal", &["row", "column", "none"]).to_string().ends_with("it is row here"));
         assert!(choice("textAlign", "justify", &["left", "center", "right"]).to_string().contains("there is left, center, right"));
         assert!(number("w", "100%").to_string().contains("w=fill") && number("gap", "4,").to_string().contains("no comma"));

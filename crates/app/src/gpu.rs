@@ -52,8 +52,9 @@ pub struct Upload {
     prims: Buffer,
     clips: Buffer,
     words: Buffer,
-    /// Texture handles, one per image of the scene.
-    images: Buffer,
+    /// Texture handles, one per image of the scene: made when drawn and never written again, as a
+    /// frame under way reads it and was told of the textures it had then.
+    images: RefCell<Option<Buffer>>,
     textures: Vec<Option<Texture>>,
     count: usize,
     word_count: usize,
@@ -77,9 +78,8 @@ impl Upload {
     }
 
     pub fn set_image(&mut self, at: usize, texture: Texture) {
-        // SAFETY: the buffer holds a handle for each texture, and `at` is one of them.
-        unsafe { self.images.contents().cast::<MTLResourceID>().add(at).write(texture.gpuResourceID()) };
         self.textures[at] = Some(texture);
+        self.images.take();
     }
 }
 
@@ -118,12 +118,11 @@ impl Gpu {
     }
 
     pub fn upload(&self, scene: &Scene) -> Option<Upload> {
-        let handles = vec![self.blank.gpuResourceID(); scene.images.len().max(1)];
         let mut upload = Upload {
             prims: self.buffer::<Prim>(&scene.prims)?,
             clips: self.buffer::<Clip>(&scene.clips)?,
             words: self.buffer(&scene.words)?,
-            images: self.buffer(&handles)?,
+            images: RefCell::default(),
             textures: vec![None; scene.images.len()],
             count: scene.prims.len(),
             word_count: scene.words.len(),
@@ -135,6 +134,16 @@ impl Gpu {
             }
         }
         Some(upload)
+    }
+
+    /// The handles of a scene's textures, as they are now.
+    fn table(&self, scene: &Upload) -> Option<Buffer> {
+        let mut table = scene.images.borrow_mut();
+        if table.is_none() {
+            let handles: Vec<MTLResourceID> = scene.textures.iter().map(|texture| texture.as_ref().unwrap_or(&self.blank).gpuResourceID()).collect();
+            *table = self.buffer(&handles);
+        }
+        table.clone()
     }
 
     fn emoji(&self, glyph: u16) -> Option<Texture> {
@@ -196,6 +205,7 @@ impl Gpu {
         if range.is_empty() {
             return;
         }
+        let Some(images) = self.table(scene) else { return };
         let view = View {
             scale: [(camera.zoom * 2.0 / width) as f32, (-camera.zoom * 2.0 / height) as f32],
             offset: [(camera.x * 2.0 / width - 1.0) as f32, (1.0 - camera.y * 2.0 / height) as f32],
@@ -217,7 +227,7 @@ impl Gpu {
             encoder.setVertexBytes_length_atIndex(bytes, size, 2);
             encoder.setFragmentBytes_length_atIndex(bytes, size, 2);
             encoder.setFragmentBuffer_offset_atIndex(Some(&scene.words), 0, 3);
-            encoder.setFragmentBuffer_offset_atIndex(Some(&scene.images), 0, 4);
+            encoder.setFragmentBuffer_offset_atIndex(Some(&images), 0, 4);
             encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(MTLPrimitiveType::TriangleStrip, 0, 4, range.len(), range.start);
         }
     }
@@ -255,4 +265,47 @@ pub fn read(texture: &Texture, width: usize, height: usize) -> Vec<u8> {
         texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(bytes, width * 4, region(width, height), 0);
     }
     pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture may change while the GPU still draws frames with the last one. Metal ends a
+    /// frame that reads a texture it was not told of, and after a few, all those that follow.
+    #[test]
+    fn a_picture_that_changes_leaves_the_frames_under_way_alone() {
+        let path = std::env::temp_dir().join(format!("fastpencil-app-{}-gpu.fig", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        fastpencil_core::FigFile::create(&path).unwrap();
+        let mut file = fastpencil_core::FigFile::open(&path).unwrap();
+        let mut dot = images::Pixels { width: 1, height: 1, bytes: vec![255; 4] };
+        std::fs::write(path.with_extension("png"), images::png(&mut dot).unwrap()).unwrap();
+        let script = format!("new image A in \"Page 1\" src=\"{}\" w=900 h=900", path.with_extension("png").display());
+        fastpencil_core::edit::run(&mut file, &script).unwrap();
+        let page = fastpencil_core::page::build(&file, &fastpencil_core::page::variables(&file), 0).unwrap();
+        let scene = fastpencil_core::scene::build(&file, &page, &mut fastpencil_core::scene::Glyphs::default());
+        let gpu = Gpu::new().unwrap();
+        let mut upload = gpu.upload(&scene).unwrap();
+        assert_eq!(upload.textures.len(), 1);
+        let target = texture(&gpu.device, 2048, 2048, false, MTLTextureUsage::RenderTarget, MTLStorageMode::Private).unwrap();
+        let mut frames = std::collections::VecDeque::new();
+        for turn in 0..400 {
+            let commands = gpu.queue.commandBuffer().unwrap();
+            let encoder = gpu.begin(&commands, &target, [0.0; 4]).unwrap();
+            gpu.draw(&encoder, &upload, 0..usize::MAX, Camera { x: 0.0, y: 0.0, zoom: 2.0 }, 2048.0, 2048.0);
+            encoder.endEncoding();
+            commands.commit();
+            frames.push_back(commands);
+            // The last one is let go of here, with its frame still to be drawn.
+            let next = texture(&gpu.device, 512, 512, false, MTLTextureUsage::ShaderRead, MTLStorageMode::Shared).unwrap();
+            upload.set_image(0, next);
+            if frames.len() > IN_FLIGHT || turn == 399 {
+                let done = frames.pop_front().unwrap();
+                done.waitUntilCompleted();
+                assert!(done.error().is_none(), "frame {turn}: {}", done.error().unwrap());
+            }
+        }
+        [path.clone(), path.with_extension("png")].iter().for_each(|path| std::fs::remove_file(path).unwrap());
+    }
 }

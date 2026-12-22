@@ -17,6 +17,8 @@ pub struct Bench {
     cpu: Vec<f64>,
     buffers: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     gpu: Vec<f64>,
+    refused: usize,
+    why: Option<String>,
 }
 
 fn at(sorted: &[f64], share: f64) -> f64 {
@@ -31,7 +33,7 @@ fn told(name: &str, values: &mut [f64]) {
 
 impl Bench {
     pub fn new(seconds: f64) -> Self {
-        Self { seconds, start: None, last: 0.0, gaps: Vec::new(), cpu: Vec::new(), buffers: Vec::new(), gpu: Vec::new() }
+        Self { seconds, start: None, last: 0.0, gaps: Vec::new(), cpu: Vec::new(), buffers: Vec::new(), gpu: Vec::new(), refused: 0, why: None }
     }
 
     pub fn step(&mut self, viewer: &mut Viewer, now: f64) {
@@ -73,6 +75,12 @@ impl Bench {
         let done = if wait { self.buffers.len() } else { self.buffers.len().saturating_sub(4) };
         for buffer in self.buffers.drain(..done) {
             buffer.waitUntilCompleted();
+            // A frame the GPU refused takes no time, and would pass for a fast one.
+            if let Some(error) = buffer.error() {
+                self.refused += 1;
+                self.why = Some(error.to_string());
+                continue;
+            }
             self.gpu.push((buffer.GPUEndTime() - buffer.GPUStartTime()) * 1e3);
         }
     }
@@ -87,5 +95,8 @@ impl Bench {
         told("between", &mut self.gaps);
         told("cpu", &mut self.cpu);
         told("gpu", &mut self.gpu);
+        if let Some(why) = &self.why {
+            println!("refused      {} frames, not counted: {why}", self.refused);
+        }
     }
 }

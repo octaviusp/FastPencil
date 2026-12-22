@@ -122,7 +122,10 @@ impl Writer<'_> {
             head.push_str(&format!(" class=\"{classes}\""));
         }
         for (name, value) in &element.attributes {
-            head.push_str(&format!(" {name}=\"{}\"", escaped(value)));
+            match value.as_str() {
+                "" if element.tag == "video" => head.push_str(&format!(" {}", name.to_lowercase())),
+                value => head.push_str(&format!(" {name}=\"{}\"", escaped(value))),
+            }
         }
         head.push_str(more);
         if let Some(drawing) = &element.drawing {

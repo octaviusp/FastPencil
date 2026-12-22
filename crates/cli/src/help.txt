@@ -16,6 +16,13 @@ LOOK
   l  lint [node or page]         what a person would see is wrong: cut or faint text, layers out of
                                  sight or of no size, screens that overlap, colors that skip their token
 
+HIGHLIGHTED
+  h  highlighted                 what the person highlighted in the viewer for you, as *1, *2 ...
+     highlighted clear           nothing is, any more
+     --highlight                 with edit, tree, show, shot, export and lint: on those layers, in
+                                 whatever file they are, with no names. In edit * is each of them:
+                                 edit --highlight 'set * radius=8'  or only the keys: 'radius=8'
+
 MAKE
   n  new <file.fig>              a design with one empty page, "Page 1"
        --from <file>             a copy of that one: its components and tokens, with their ids
@@ -49,6 +56,8 @@ MANAGE
 EDIT OPS
   set <node> key=value ...                     change properties
   new <frame|rect|ellipse|text> "<name>" in <node> key=value ...
+  new image "<name>" in <node> src="<file or https address>"    a picture, GIF or video, kept in the
+                                               design; with no w or h, its own size or what fits
   new page "<name>"                            the first takes over the empty "Page 1" of a new file
   use <component> in <node> key=value ... "Prop"="value"    place an instance
   mv <node> in <node> [at=<n>]                 reparent, or reorder among siblings
@@ -58,7 +67,7 @@ EDIT OPS
   token "<name>" <value> <mode>=<value> ...    make a variable or change it; all bound to it follow
         value: #RRGGBB, a number or $other     the first mode is Light, others are made as named
   rm <node>                                    delete a layer, or a page and all in it
-  keys: x y w h fill stroke strokeWidth radius opacity shadow visible name text
+  keys: x y w h fill src fit stroke strokeWidth radius opacity shadow visible name text
         fontSize fontWeight font lineHeight letterSpacing textAlign layout=row|column|none gap padding
         align justify clip mode
         w h            a number, hug (its content) or fill (the room its parent has)
@@ -69,6 +78,8 @@ EDIT OPS
         fill           also "linear 135 #4F46E5 #EC4899" (90 goes right, 180 down) or
                        "radial #FFFFFF #FFFFFF00 80%" (from the center to the sides); 2 colors or more,
                        each followed by its place where it needs one
+        src            fills a frame, rect or ellipse with a PNG, JPEG, GIF, WebP, MP4 or MOV, 100 MB
+                       at most; with it, fit=cover|contain|stretch|tile (default cover)
         shadow         "0 8 24 #00000033" (x y blur [spread] color), several with commas between;
                        "inset 0 1 2 #00000033" is inside; none
         clip           true hides what passes the edge: a new frame on a page does, one in a frame not
@@ -84,6 +95,7 @@ NODES
   In edit, @1 is the first layer or page made by new, use or dup in that call, @2 the second; set
   and the other ops do not count. @1/Label is the layer Label inside it. A layer whose own name is
   @1 goes in quotes: "@1". $1 is the same as @1.
+  With --highlight, * is each highlighted layer, *2 the second, */Label the layer Label in each.
   A page can be renamed, moved and deleted by name; a layer with that same name comes first.
   A layer inside a copy goes through it: 12:34/Label, or the id that tree 12:34 prints.
   A reply of "(6 copies follow)" counts the instances an edit to a component reached.

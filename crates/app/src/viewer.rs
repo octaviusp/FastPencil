@@ -1,5 +1,6 @@
 //! What the window shows and what a person can do there: look around, open files in tabs, click a
-//! component and copy it. Files change through the CLI only; the viewer follows them. It knows
+//! component and copy it, drop pictures on the canvas. Files change through the CLI's own edit
+//! only, whoever asks for it; the viewer follows them. It knows
 //! nothing of AppKit: the window passes events in and shows what comes out, and so do the tests.
 
 use std::collections::HashMap;
@@ -13,13 +14,18 @@ use kurbo::{Point, Rect};
 
 use crate::crew::{self, Agent, Plan};
 use crate::doc::{Doc, Read, bounds};
+use crate::carry::Carry;
 use crate::gpu::{Camera, Gpu};
 use crate::home::{self, Project};
+use crate::intake::{self, Intake};
 use crate::palette::{Palette, Scope};
 use crate::reader::{Done, Reader};
 use crate::shot::{self, Sheet};
 use crate::thumbs::{Album, Card};
 use crate::ui::Box4;
+
+mod hands;
+pub use hands::Light;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -58,6 +64,15 @@ pub enum Action {
     SelectAll,
     /// Asks for a folder and saves a picture of each layer picked.
     Export,
+    /// Puts what the clipboard holds on the canvas.
+    Paste,
+    /// Takes back the last thing dropped or pasted.
+    Undo,
+    /// Highlights what is picked for an agent, or no longer.
+    Highlight,
+    /// Shows what is highlighted.
+    Highlighted,
+    ClearHighlights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +129,8 @@ pub struct Viewer {
     pub hover: Option<u32>,
     pub palette: Option<Palette>,
     pub toast: Option<(String, Instant)>,
+    /// Whether the toast tells of something that failed.
+    pub wrong: bool,
     /// How far the start screen is scrolled.
     pub scroll: f64,
     pub mouse: (f64, f64),
@@ -125,6 +142,7 @@ pub struct Viewer {
     pub mark_hits: Vec<(Box4, Action)>,
     pub ask: bool,
     pub ask_folder: bool,
+    pub ask_paste: bool,
     /// The space bar is down: a drag moves the canvas.
     pub space: bool,
     pub clip: Option<Clip>,
@@ -150,6 +168,23 @@ pub struct Viewer {
     guests: Vec<PathBuf>,
     /// Folders for what is thrown away. What agents do in them is shown only when it is opened.
     pub scratch: Vec<PathBuf>,
+    /// Where dropped and pasted things are read and put in a design.
+    pub intake: Intake,
+    /// Those on their way, as many as were ever carried, and those there already that wait for
+    /// the version that shows them.
+    pub carries: Vec<Carry>,
+    carried: u64,
+    landed: Vec<(u64, intake::Done)>,
+    /// What was done from this window, to take it back.
+    done: Vec<intake::Done>,
+    /// The list of what is highlighted, what it said last, and when it was written.
+    pub list: Option<PathBuf>,
+    marked: Vec<fastpencil_core::highlight::Mark>,
+    listed: Option<Option<std::time::SystemTime>>,
+    lit_since: HashMap<String, Instant>,
+    pub lights: Vec<Light>,
+    /// What all lights are timed by.
+    pub began: Instant,
     press: Option<Press>,
     glide: Option<(Camera, Camera, Instant, Duration)>,
     /// The view went close to what is being drawn, and goes back when that is over.
@@ -164,6 +199,10 @@ const BACK: f32 = 2.5;
 /// What an agent told longer ago than this is no news to show as it comes in.
 const RECENT: Duration = Duration::from_secs(20);
 const TOAST: Duration = Duration::from_millis(2600);
+/// One that tells what failed takes longer to read.
+const TROUBLE: Duration = Duration::from_millis(5000);
+/// How long a toast takes to come in.
+pub const COMES: f32 = 0.42;
 /// Pixels per point in a copied image.
 const COPY_SCALE: f64 = 2.0;
 pub const BAR: f64 = 44.0;
@@ -188,6 +227,7 @@ impl Viewer {
             hover: None,
             palette: None,
             toast: None,
+            wrong: false,
             scroll: 0.0,
             mouse: (-1.0, -1.0),
             stale: true,
@@ -196,6 +236,7 @@ impl Viewer {
             mark_hits: Vec::new(),
             ask: false,
             ask_folder: false,
+            ask_paste: false,
             space: false,
             clip: None,
             tail: None,
@@ -210,6 +251,17 @@ impl Viewer {
             closed: Vec::new(),
             guests: Vec::new(),
             scratch: Vec::new(),
+            intake: Intake::new(|| {}),
+            carries: Vec::new(),
+            carried: 0,
+            landed: Vec::new(),
+            done: Vec::new(),
+            list: None,
+            marked: Vec::new(),
+            listed: None,
+            lit_since: HashMap::new(),
+            lights: Vec::new(),
+            began: Instant::now(),
             press: None,
             glide: None,
             close_up: false,
@@ -229,8 +281,19 @@ impl Viewer {
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        (self.toast, self.wrong) = (Some((text.into(), Instant::now())), false);
         self.refresh();
+    }
+
+    /// Says what failed.
+    pub fn fail(&mut self, text: impl Into<String>) {
+        self.say(text);
+        self.wrong = true;
+    }
+
+    /// How long the toast stays.
+    fn stays(&self) -> Duration {
+        if self.wrong { TROUBLE } else { TOAST }
     }
 
     /// The part of the window the page shows in.
@@ -309,10 +372,16 @@ impl Viewer {
                 self.glide = None;
             }
         }
-        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > TOAST) {
+        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > self.stays()) {
             self.toast = None;
             self.refresh();
         }
+        let coming_in = !self.calm && self.toast.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs_f32() < COMES);
+        self.panels_stale |= coming_in;
+        let before = self.carries.len();
+        self.carries.retain(|carry| !carry.over());
+        let carried = coming_in || self.carries.len() != before || self.carries.iter().any(Carry::moving);
+        self.carries.iter_mut().for_each(|carry| carry.step(self.calm));
         if self.crew.iter().any(|agent| agent.left(crew::handed(&self.crew, agent))) {
             let left: Vec<bool> = self.crew.iter().map(|agent| agent.left(crew::handed(&self.crew, agent))).collect();
             let mut left = left.into_iter();
@@ -329,7 +398,7 @@ impl Viewer {
                 self.glide_in(self.fitted(whole, 1.0), FOLLOW);
             }
         }
-        let working = self.coming() || self.lit();
+        let working = self.coming() || self.lit() || self.glows() || carried;
         self.stale |= working;
         self.glide.is_some() || working
     }
@@ -368,20 +437,20 @@ impl Viewer {
     /// The frames a second worth drawing: all there are for what the person moves and for edits,
     /// half for the lights alone.
     pub fn pace(&self) -> f32 {
-        let moving = self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming();
-        if moving || !self.lit() { 120.0 } else { 60.0 }
+        let moving = self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming() || !self.carries.is_empty();
+        if moving || !(self.lit() || self.glows()) { 120.0 } else { 60.0 }
     }
 
     /// What to tell the changes of: the files in tabs and, on the start screen, all it shows.
     pub fn watched(&self) -> impl Iterator<Item = &PathBuf> {
         let home = self.active.is_none();
         let cards = self.cards.iter().filter(move |_| home).map(|card| &card.wanted.path);
-        self.docs.iter().map(|doc| &doc.path).chain(cards).chain(self.projects.iter().filter(move |_| home).map(|project| &project.dir))
+        self.docs.iter().map(|doc| &doc.path).chain(cards).chain(&self.list).chain(self.projects.iter().filter(move |_| home).map(|project| &project.dir))
     }
 
     /// When the toast or an agent on screen should go, for a window that otherwise sleeps.
     pub fn wake(&self) -> Option<Duration> {
-        let toast = self.toast.as_ref().map(|(_, since)| TOAST.saturating_sub(since.elapsed()));
+        let toast = self.toast.as_ref().map(|(_, since)| self.stays().saturating_sub(since.elapsed()));
         let agents = self.crew.iter().map(|agent| agent.wake(crew::handed(&self.crew, agent)));
         agents.chain(toast).min().map(|left| left + Duration::from_millis(10))
     }
@@ -406,7 +475,7 @@ impl Viewer {
                     self.act(Action::Home);
                     self.say(format!("Workspace {name} added"));
                 }
-                Err(error) => self.say(format!("Could not add it: {error}")),
+                Err(error) => self.fail(format!("Could not add it: {error}")),
             };
         }
         // It is theirs from here on.
@@ -418,7 +487,7 @@ impl Viewer {
         if !path.exists() {
             self.crew.retain(|agent| agent.file != path);
             self.refresh();
-            return self.say(format!("{} is not on the disk any more", path.file_name().unwrap_or_default().to_string_lossy()));
+            return self.fail(format!("{} is not on the disk any more", path.file_name().unwrap_or_default().to_string_lossy()));
         }
         match Doc::open(&path, &self.gpu) {
             Ok(doc) => {
@@ -426,7 +495,7 @@ impl Viewer {
                 self.recall(self.docs.len() - 1);
                 self.show_tab(self.docs.len() - 1);
             }
-            Err(error) => self.say(format!("Could not open it: {error}")),
+            Err(error) => self.fail(format!("Could not open it: {error}")),
         }
     }
 
@@ -445,6 +514,7 @@ impl Viewer {
         self.turn_to_work(at);
         self.first_view();
         self.sweep();
+        self.relight();
         self.refresh();
     }
 
@@ -539,7 +609,7 @@ impl Viewer {
                     self.look();
                     self.say(format!("Workspace {name} is ready for your agent"));
                 }
-                Err(error) => self.say(error),
+                Err(error) => self.fail(error),
             },
             Action::Canvas(dir) => {
                 let dir = dir.or_else(|| Some(self.doc()?.path.parent()?.to_path_buf()));
@@ -550,7 +620,7 @@ impl Viewer {
                         let (name, dir) = (file.file_name().unwrap_or_default().to_string_lossy(), file.parent().map(home::short).unwrap_or_default());
                         self.say(format!("{name} is new in {dir}"));
                     }
-                    Err(error) => self.say(format!("Could not make a canvas: {error}")),
+                    Err(error) => self.fail(format!("Could not make a canvas: {error}")),
                 }
             }
             Action::ZoomIn => self.zoom_step(1.5),
@@ -562,6 +632,11 @@ impl Viewer {
                 }
             }
             Action::Export if self.doc().is_some_and(|doc| !doc.selection.is_empty()) => self.ask_folder = true,
+            Action::Paste => self.ask_paste = true,
+            Action::Undo => self.undo(),
+            Action::Highlight => self.highlight(),
+            Action::Highlighted => self.meet_lights(),
+            Action::ClearHighlights => self.darken(),
             Action::Export => self.say("Click a screen first; ⇧ click or drag a box for several"),
             Action::Agent(at) => self.meet(at),
             Action::Follow => {
@@ -603,8 +678,9 @@ impl Viewer {
         (self.glide, self.hover, self.press) = (None, None, None);
         self.mark_hits.clear();
         if let Err(error) = self.docs[at].show_page(page, &self.gpu) {
-            self.say(error.to_string());
+            self.fail(error.to_string());
         }
+        self.relight();
         self.place();
     }
 
@@ -640,7 +716,7 @@ impl Viewer {
                 self.clip = Some(Clip::Png(png));
                 self.say(format!("Copied {what} as PNG"));
             }
-            Err(error) => self.say(format!("Could not copy it: {error}")),
+            Err(error) => self.fail(format!("Could not copy it: {error}")),
         }
     }
 
@@ -655,7 +731,7 @@ impl Viewer {
                 self.say(format!("Copied {} lines of React", code.lines().count()));
                 self.clip = Some(Clip::Text(code));
             }
-            Err(error) => self.say(format!("Could not turn it into code: {error}")),
+            Err(error) => self.fail(format!("Could not turn it into code: {error}")),
         }
     }
 
@@ -713,7 +789,7 @@ impl Viewer {
         match (done, doc.selection.len()) {
             (Ok(()), 1) => self.say(format!("Exported 1 PNG to {name}")),
             (Ok(()), count) => self.say(format!("Exported {count} PNGs to {name}")),
-            (Err(error), _) => self.say(format!("Could not export: {error}")),
+            (Err(error), _) => self.fail(format!("Could not export: {error}")),
         }
     }
 
@@ -729,6 +805,8 @@ impl Viewer {
 
     /// Takes in what other programs wrote. What was picked and in view stays so.
     pub fn follow(&mut self) {
+        self.receive();
+        self.reread();
         let mut events = self.tail.as_mut().map(Tail::news).unwrap_or_default();
         // What was told before the window opened counts for who is where, while it is recent.
         events.retain(|event| event.age() < crew::STAY);
@@ -802,6 +880,7 @@ impl Viewer {
         }
         // A page that was empty until now has had no view.
         self.first_view();
+        self.settle_down();
         self.sweep();
     }
 
@@ -828,7 +907,7 @@ impl Viewer {
                 self.hover = None;
             }
             // What nobody sees need not move.
-            let moves = (active && !self.calm).then_some(&coming);
+            let moves = (active && !self.calm && !(told.is_empty() && self.brings(&self.docs[at].path))).then_some(&coming);
             // They name the layers of the version before.
             self.mark_hits.clear();
             match fresh.read.and_then(|read| self.docs[at].accept(read, &self.gpu, moves)) {
@@ -837,7 +916,7 @@ impl Viewer {
                     self.toast.take_if(|(text, _)| text.starts_with(UNREAD));
                     self.refresh();
                 }
-                Err(error) => self.say(format!("{UNREAD}: {error}")),
+                Err(error) => self.fail(format!("{UNREAD}: {error}")),
             }
         }
         if active && self.along && news {
@@ -845,6 +924,9 @@ impl Viewer {
         }
         told.iter().zip(plans).for_each(|(event, plan)| self.walk(at, event, plan));
         self.settle(at);
+        if active {
+            self.relight();
+        }
         if active && self.along && !told.is_empty() {
             // One may have come to an area on another page, with nothing drawn yet.
             let given = told.iter().any(|event| event.area.is_some());
@@ -1166,6 +1248,8 @@ impl Viewer {
 
     pub fn mouse_moved(&mut self, x: f64, y: f64) {
         self.hand = Instant::now();
+        // The lights that rested run again.
+        self.stale |= !self.lights.is_empty();
         let before = std::mem::replace(&mut self.mouse, (x, y));
         let over = hit(&self.hits, (x, y));
         if over != hit(&self.hits, before) {
@@ -1253,6 +1337,8 @@ impl Viewer {
                 'e' => Action::Export,
                 'k' | 'p' | 'f' => Action::Find(Scope::All),
                 'o' => Action::Ask,
+                'v' => Action::Paste,
+                'z' if !mods.shift => Action::Undo,
                 'n' => Action::Canvas(None),
                 '0' => Action::ZoomFull,
                 '=' | '+' => Action::ZoomIn,
@@ -1268,6 +1354,7 @@ impl Viewer {
                 },
                 _ => return false,
             },
+            (Key::Char('h' | 'H'), false) => Action::Highlight,
             (Key::Char('/'), _) => Action::Find(Scope::All),
             (Key::Char('!'), _) => Action::ZoomFit,
             (Key::Char('@'), _) | (Key::Enter, _) => Action::ZoomSelection,

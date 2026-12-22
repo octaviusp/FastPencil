@@ -13,7 +13,7 @@ use open_pencil_fig::kiwi::{self, Reader};
 use open_pencil_fig::model::NodeChange;
 use open_pencil_scene_graph::variables::Variables;
 
-pub use ops::{Edited, Made, fonts, hex, run, run_in};
+pub use ops::{Edited, Given, Made, fonts, hex, run, run_in, run_with, sources};
 use settle::{resize, settle};
 
 use crate::kiwi::{Val, patch, varuint};
@@ -755,6 +755,21 @@ fn put(list: &mut Vec<(Vec<u64>, Fields)>, path: &[u64], fields: Fields) {
 }
 
 /// Where a field's value lies in a message's bytes.
+/// A layer's record as it is in the file.
+pub fn record(file: &FigFile, guid: u64) -> Option<Vec<u8>> {
+    let index = &file.doc.index;
+    Some(file.doc.message[index.records[index.find(guid)?].span.range()].to_vec())
+}
+
+/// Puts a layer back as it was, unless somebody changed it since it became `after`.
+pub fn put_back(file: &mut FigFile, guid: u64, after: &[u8], before: &[u8]) -> Result<()> {
+    let index = &file.doc.index;
+    let span = index.find(guid).map(|at| index.records[at].span);
+    let span = span.filter(|span| file.doc.message[span.range()] == *after).ok_or_else(|| Error::Edit("it changed since".into()))?;
+    let message = file.splice(vec![(span, Some(before.to_vec()))], &[])?;
+    file.replace_message(message)
+}
+
 fn field(schema: &kiwi::Schema, definition: usize, bytes: &[u8], name: &str) -> Result<Option<std::ops::Range<usize>>> {
     let wanted = schema.field(Some(definition), name);
     let mut found = None;

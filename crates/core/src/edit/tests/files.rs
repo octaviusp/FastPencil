@@ -82,3 +82,53 @@ fn several_files_are_saved_or_none_is() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_picture_goes_in_the_file_once_and_comes_back_whole() {
+    use crate::media::tests::{a_png, a_video};
+    let folder = std::env::temp_dir().join(format!("fastpencil-media-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let put = |name: &str, bytes: Vec<u8>| {
+        let to = folder.join(name);
+        std::fs::write(&to, bytes).unwrap();
+        to.display().to_string()
+    };
+    let (photo, clip, page) = (put("a photo.png", a_png(800, 400)), put("clip.mp4", a_video(640, 360, false)), put("page.png", b"<!doctype html>".to_vec()));
+    for (name, _) in fixtures() {
+        let mut file = open_fixture(name.trim_end_matches(".fig"));
+        let script = format!(
+            r#"new page Media; new frame Board in Media w=200 h=300; new image Whole in Media x=900 src="{photo}"; new image Hero in Board src="{photo}"; new image Wide in Board w=100 src="{photo}";
+            new rect Hole in Board w=50 h=50; set Hole src="{clip}" fit=contain; new frame Column in Board layout=column w=160; new image Full in Column w=fill src="{photo}""#
+        );
+        run(&mut file, &script).unwrap();
+        // Twice, as the second save writes over what the first added.
+        run(&mut file, "set Hero radius=4").unwrap();
+        let mut again = reopened(&mut file);
+        let again = reopened(&mut again);
+        let built = pages(&again);
+        let one = |name: &str| named(&built, name)[0].clone();
+        let size = |name: &str| (one(name).w, one(name).h);
+        assert_eq!((size("Whole"), size("Hero"), size("Wide"), size("Full")), ((800.0, 400.0), (200.0, 100.0), (100.0, 50.0), (160.0, 80.0)), "{name}");
+        let shown = |name: &str| match &one(name).fills[..] {
+            [page::Paint::Image { hash, fit, video, size, .. }] => (again.image(hash).unwrap().into_owned(), *fit, *video, *size),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown("Hero"), (a_png(800, 400), page::Fit::Fill, false, [800.0, 400.0]));
+        assert_eq!(shown("Hole"), (a_video(640, 360, false), page::Fit::Fit, true, [640.0, 360.0]));
+        assert_eq!(again.media_count() - open_fixture(name.trim_end_matches(".fig")).media_count(), 2, "{name}");
+    }
+    let mut file = sample();
+    for (script, says) in [
+        ("new image A in Card".to_owned(), "needs its file"),
+        (format!("new image A in Card src=\"{page}\""), "web page"),
+        ("new image A in Card src=/nowhere.png".to_owned(), "no such file"),
+        (format!("set Title src=\"{photo}\""), "this is a text"),
+        (format!("set Card src=\"{photo}\" fill=#fff"), "give one"),
+        (format!("set Card src=\"{photo}\" fit=round"), "cover"),
+        ("set Card fit=cover".to_owned(), "goes with src"),
+    ] {
+        let error = run(&mut file, &script).unwrap_err().to_string();
+        assert!(error.contains(says), "{script}: {error}");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}

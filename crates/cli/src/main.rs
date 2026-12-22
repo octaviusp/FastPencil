@@ -6,6 +6,7 @@ mod json;
 mod load;
 mod look;
 mod make;
+mod marked;
 mod see;
 mod team;
 mod ui;
@@ -65,7 +66,11 @@ fn workspaces(args: &Args, out: &mut String) -> Result<(), String> {
 fn run(args: &Args, out: &mut String) -> Result<(), String> {
     let files = || workspace::files(&args.files, &args.workspaces).inspect(|files| load::tell_apart(files));
     let ui = ui::Ui::new();
+    if args.highlight {
+        return marked::run(args, ui, out);
+    }
     match args.command {
+        Command::Highlighted => marked::highlighted(args, ui, out),
         Command::Help => {
             out.push_str(include_str!("help.txt"));
             Ok(())
@@ -82,7 +87,7 @@ fn run(args: &Args, out: &mut String) -> Result<(), String> {
         Command::Tokens => look::tokens_list(args, &files()?, ui, out),
         Command::Export => make::export(args, &files()?, out),
         Command::Shot => make::shot(args, &files()?, out),
-        Command::Edit => make::edit(args, &files()?, out),
+        Command::Edit => make::edit(args, &files()?, &Vec::new(), out),
         Command::Workspaces => workspaces(args, out),
         Command::Team => team::team(args, &files()?, out),
         Command::Brief => team::brief(args, &files()?, out),

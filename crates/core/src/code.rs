@@ -249,6 +249,8 @@ fn image_extension(bytes: &[u8]) -> &'static str {
         [0xff, 0xd8, ..] => "jpg",
         [b'G', b'I', b'F', ..] => "gif",
         [b'R', b'I', b'F', b'F', ..] => "webp",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'q', b't', ..] | [_, _, _, _, b'm' | b'w', ..] => "mov",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "mp4",
         _ => "bin",
     }
 }

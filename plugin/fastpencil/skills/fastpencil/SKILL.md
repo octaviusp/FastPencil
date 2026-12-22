@@ -14,6 +14,7 @@ description: "Design in .fig files with the fastpencil CLI while the person watc
 | You were given | Do |
 | --- | --- |
 | A `.fig` path, maybe an empty canvas | Work in it: `-f <path>`. `open` it, and make no workspace |
+| "What I highlighted", "lo marcado", "these" | `fastpencil highlighted`, then `--highlight`: see below |
 | `"Button" 12:34 in /…/shop.fig` | The layer they picked in the window: use that id, `-f` that file |
 | Neither | Go on with the product's workspace, or make one |
 
@@ -76,6 +77,27 @@ END
 - Pages: `new page "<name>"`, `mv "<page>" at=0`, `set "<page>" name="<new name>"`, `rm "<page>"`, which deletes all in it.
 - There is no undo. Before deleting or changing much, `cp` the file outside the workspace.
 - **Open the picture.** Look for clipped text, spacing, alignment, contrast and a long name. `shot "Screens" -o page.png` draws a page. `--bg '#FFFFFF'` goes behind a kit, so dark text can be read.
+
+## What they highlighted
+
+In the viewer the person highlights up to 100 layers for you. No names, ids or `-f` needed: `--highlight` finds the file and works on those layers and no others.
+
+```bash
+fastpencil highlighted                                   # *1, *2 ... with id, name, page and size
+fastpencil shot --highlight -o /tmp/marked.png           # look at them first
+fastpencil edit --highlight 'radius=12 fill=$color/accent'         # the same change on each
+fastpencil edit --highlight 'set * gap=16; set *2/Title text="New"; rm *3' -o /tmp/after.png
+```
+
+`*` is each of them, `*2` the second, `*/Title` the layer Title in each. `tree`, `show`, `lint` and `export` take `--highlight` too. Leave the highlights on: they are the person's to clear.
+
+## Pictures, GIFs and videos
+
+```bash
+fastpencil -w shop -f shop edit 'new image "Hero" in "Home" src="/path/hero.jpg" w=fill; new ellipse "Avatar" in "Home" w=48 h=48 src="https://example.com/ana.png"'
+```
+
+`src` is a file or an https address of a PNG, JPEG, GIF, WebP, MP4 or MOV, 100 MB at most, and is kept inside the design. `new image` takes its own size, or keeps its proportions with one side given; on a frame, rect or ellipse it is the fill, with `fit=cover|contain|stretch|tile`. GIFs and videos play in the viewer and export as they are. Use files the person gave you or that you may use. With none, a plain fill named by what goes there, and say so.
 
 ## Change once, everywhere follows
 
@@ -144,9 +166,10 @@ Name the screens too: what their copies vary becomes props. Map the code to the 
 | `is not installed` | Pick a family that `fastpencil fonts` lists |
 | `no property or text layer in the component is` | Use a layer it lists: its name, not its text |
 | `no file was changed` | Leave out the file that could not take it, or fix it |
+| `that is a web page, not a picture` | Use the address of the picture itself |
 | `changed on disk`, a missing layer | Someone else edited: read again, send again |
 
-**Not in FastPencil:** making variants and properties, images, vector paths, per-side strokes, ellipsis. The stock `openpencil` CLI does most, with no agent on that file; or say so. Do not fake them.
+**Not in FastPencil:** making variants and properties, vector paths, SVG, per-side strokes, ellipsis. The stock `openpencil` CLI does most, with no agent on that file; or say so. Do not fake them.
 
 **Specialists**, when the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
 

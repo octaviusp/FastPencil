@@ -113,17 +113,66 @@ pub(super) fn numbered(query: &str) -> Option<(usize, Option<&str>)> {
     number.bytes().all(|byte| byte.is_ascii_digit()).then(|| Some((number.parse().ok()?, below)))?
 }
 
+/// What a script gives a key, in order.
+fn values(script: &str, key: &str) -> Vec<String> {
+    // Most scripts name none, and are not read twice for it.
+    let named = if script.contains(&format!("{key}=")) { ops(script).unwrap_or_default() } else { Vec::new() };
+    named.into_iter().flat_map(|op| op.words).filter(|word| !word.prop && word.key.as_deref() == Some(key)).map(|word| word.value).collect()
+}
+
 /// The font families a script names, each once.
 pub fn fonts(script: &str) -> Vec<String> {
-    // Most scripts name none, and are not read twice for it.
-    let named = if script.contains("font=") { ops(script).unwrap_or_default() } else { Vec::new() };
     let mut found: Vec<String> = Vec::new();
-    for word in named.into_iter().flat_map(|op| op.words).filter(|word| !word.prop && word.key.as_deref() == Some("font")) {
-        if !found.iter().any(|known| known.to_lowercase() == word.value.to_lowercase()) {
-            found.push(word.value);
+    for family in values(script, "font") {
+        if !found.iter().any(|known| known.to_lowercase() == family.to_lowercase()) {
+            found.push(family);
         }
     }
     found
+}
+
+/// The files and addresses a script puts in the design, each once.
+pub fn sources(script: &str) -> Vec<String> {
+    let mut found = values(script, "src");
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The highlighted layer a word stands for: all of them with `*`, the second with `*2`; and the
+/// path below it, as in `*/Label`.
+fn star(word: &Word) -> Option<(Option<usize>, &str)> {
+    let rest = word.value.strip_prefix('*').filter(|_| word.key.is_none() && !word.quoted)?;
+    let (number, below) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    match number {
+        "" => Some((None, below)),
+        number => Some((Some(number.parse().ok().filter(|number| *number > 0)?), below)),
+    }
+}
+
+/// An op once for each highlighted layer it is about, or as it is when it names none. Pairs alone
+/// are set on all of them.
+pub(super) fn starred(words: &[Word], marked: &[String]) -> Result<Vec<Vec<Word>>> {
+    let bare = |value: &str| Word { key: None, prop: false, quoted: false, value: value.into() };
+    let mut words = words.to_vec();
+    if let (Some(key), false) = (&words[0].key, marked.is_empty()) {
+        if key.is_empty() {
+            return fail("a key comes before the =, with no space between: gap=8");
+        }
+        words.splice(0..0, [bare("set"), bare("*")]);
+    }
+    if !words.iter().any(|word| star(word).is_some()) {
+        return Ok(vec![words]);
+    }
+    if marked.is_empty() {
+        return fail("* is each highlighted layer, and goes with --highlight: fastpencil edit --highlight 'set * radius=8'");
+    }
+    if let Some((Some(number), _)) = words.iter().filter_map(star).find(|(number, _)| number.is_some_and(|number| number > marked.len())) {
+        return fail(format!("there is no *{number}: {} highlighted; fastpencil highlighted lists them", if marked.len() == 1 { "1 layer is".to_owned() } else { format!("{} layers are", marked.len()) }));
+    }
+    let of = |each: &String| words.iter().map(|word| star(word).map_or_else(|| word.clone(), |(number, below)| bare(&format!("{}{below}", number.map_or(each, |number| &marked[number - 1]))))).collect::<Vec<_>>();
+    let all = words.iter().any(|word| matches!(star(word), Some((None, _))));
+    Ok(if all { marked.iter().map(of).collect() } else { vec![of(&marked[0])] })
 }
 
 #[cfg(test)]

@@ -236,3 +236,24 @@ fn an_op_that_would_do_nothing_is_refused() {
         assert!(error.contains(says), "{script}: {error}");
     }
 }
+
+#[test]
+fn a_star_is_each_highlighted_layer() {
+    let mut file = sample();
+    run(&mut file, "new frame A in Card w=40 h=40; new rect In in A w=9 h=9; new frame B in Card w=40 h=40; new text Label in B text=x").unwrap();
+    let ids: Vec<String> = ["A", "B"].iter().map(|name| guid_string(named(&pages(&file), name)[0].guid)).collect();
+    let marked = |file: &mut FigFile, script: &str, ids: &[String]| run_with(file, script, &Given { marked: ids, ..Given::default() });
+    let radii = |file: &FigFile| ["A", "B"].map(|name| named(&pages(file), name)[0].radii[0]);
+    assert_eq!(marked(&mut file, "set * radius=8", &ids).unwrap().made.len(), 2);
+    assert_eq!(radii(&file), [8.0, 8.0]);
+    marked(&mut file, "radius=4; set *2 radius=6; set *2/Label text=y; new rect Dot in * w=2 h=2", &ids).unwrap();
+    assert_eq!((radii(&file), named(&pages(&file), "Dot").len()), ([4.0, 6.0], 2));
+    for (script, ids, says) in [("set * radius=8", &[][..], "--highlight"), ("set *3 radius=1", &ids, "2 layers are highlighted"), ("set Card gap=1", &ids, "say *"), ("set * fontSize=3", &ids, "on "), ("radius=8", &[], "no op by itself")] {
+        let error = marked(&mut file, script, ids).unwrap_err().to_string();
+        assert!(error.contains(says), "{script}: {error}");
+    }
+    // One in another goes with it.
+    let inner = guid_string(named(&pages(&file), "In")[0].guid);
+    marked(&mut file, "rm *", &[ids[0].clone(), inner]).unwrap();
+    assert!(named(&pages(&file), "A").is_empty() && named(&pages(&file), "In").is_empty());
+}

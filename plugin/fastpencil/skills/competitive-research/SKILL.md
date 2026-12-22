@@ -44,10 +44,10 @@ fastpencil -f research.fig edit 'set "Comparison/Columns/Competitor A/Product" t
 fastpencil -f research.fig shot "Comparison" -o /tmp/comparison.png
 ```
 
-Screenshots: capture at one viewport and date, then place them with stock OpenPencil on a `rect`; FastPencil has no image fill. `payload.json` holds the rect id and the base64 image.
+Screenshots: capture at one viewport and date, then place each with its file. With only `w`, the height follows.
 
 ```bash
-openpencil tool call set_image_fill research.fig --args-file payload.json -w
+fastpencil -f research.fig edit 'new image "Checkout" in "Comparison/Columns/Us" src="/tmp/us.png" w=fill'
 ```
 
 ## Quality bar

@@ -80,6 +80,8 @@ fn background_layer(paint: &Paint, layer: &Layer) -> Option<String> {
                 GradientKind::Angular => format!("conic-gradient({list})"),
             })
         }
+        // No background plays: a layer that is only a video is an element of its own.
+        Paint::Image { video: true, .. } => None,
         Paint::Image { hash, fit, .. } => {
             let size = match fit {
                 Fit::Fit => "contain",

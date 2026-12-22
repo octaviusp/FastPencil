@@ -89,6 +89,8 @@ pub struct FigFile {
     schema: Vec<u8>,
     archive: Option<Bytes>,
     entries: Vec<Entry>,
+    /// Pictures and videos put in since it was read: name, checksum and bytes.
+    added: Vec<(String, u32, std::sync::Arc<Vec<u8>>)>,
     /// Every blob the message holds: path commands, vector networks.
     blobs: Vec<Span>,
 }
@@ -129,6 +131,10 @@ impl FigFile {
         let context = |error| Error::Io(path.to_path_buf(), error);
         let mut file = File::open(path).map_err(context)?;
         let metadata = file.metadata().map_err(context)?;
+        // A clone costs the same however large the file is, as one with videos can be.
+        if metadata.len() > 8 << 20 {
+            return Self::open_kept(path);
+        }
         let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
         std::io::Read::read_to_end(&mut file, &mut bytes).map_err(context)?;
         Self::read(path, Bytes::Read(bytes), stamp(&metadata))
@@ -172,7 +178,7 @@ impl FigFile {
     fn assemble(path: PathBuf, canvas: Canvas, archive: Option<Bytes>, entries: Vec<Entry>) -> Result<Self> {
         let schema = canvas.schema.clone();
         let doc = Document::from_canvas(canvas)?;
-        let mut file = Self { path, stamp: None, doc, schema, archive, entries, blobs: Vec::new() };
+        let mut file = Self { path, stamp: None, doc, schema, archive, entries, added: Vec::new(), blobs: Vec::new() };
         file.index_blobs()?;
         Ok(file)
     }
@@ -219,15 +225,39 @@ impl FigFile {
         self.blobs.get(index as usize).map(|span| &self.doc.message[span.range()])
     }
 
-    /// An image's encoded bytes by its hash, straight from the mapped archive.
+    /// Puts a picture or a video in the file, once however many layers show it.
+    pub fn add_media(&mut self, media: &crate::media::Media) -> Result<()> {
+        let name = media.name();
+        if self.entries.iter().any(|entry| entry.name == name) || self.added.iter().any(|(known, ..)| *known == name) {
+            return Ok(());
+        }
+        // The archive counts its places in 32 bits.
+        let size = self.archive.as_ref().map_or(0, |archive| archive.len()) + self.added.iter().map(|(.., bytes)| bytes.len()).sum::<usize>() + media.bytes.len();
+        if size > 3 << 30 {
+            return Err(Error::Edit("the design would be more than 3 GB: put this in another file".into()));
+        }
+        self.added.push((name, crate::crc32(&media.bytes), std::sync::Arc::clone(&media.bytes)));
+        Ok(())
+    }
+
+    /// The encoded bytes of an image or a video by its hash, straight from the mapped archive.
     pub fn image(&self, hash: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let named = |name: &str| name.strip_prefix("images/").or_else(|| name.strip_prefix("videos/")) == Some(hash);
+        if let Some((.., bytes)) = self.added.iter().find(|(name, ..)| named(name)) {
+            return Some(bytes[..].into());
+        }
         let archive = self.archive.as_ref()?;
-        let entry = self.entries.iter().find(|entry| entry.name.strip_prefix("images/") == Some(hash))?;
+        let entry = self.entries.iter().find(|entry| named(&entry.name))?;
         let data = &archive[entry.data.clone()];
         match entry.method {
             0 => Some(data.into()),
             _ => crate::inflate(data, entry.size as usize).map(Into::into),
         }
+    }
+
+    #[cfg(test)]
+    pub fn media_count(&self) -> usize {
+        self.entries.iter().filter(|entry| entry.name.contains('/')).count()
     }
 
     /// Writes the file beside its target, then renames it into place, so a reader sees the old
@@ -360,11 +390,18 @@ impl FigFile {
     /// goes last, so from the second save on only it and the directory are written.
     fn packed(&self) -> (usize, Vec<u8>) {
         let canvas = self.canvas_bytes();
-        let Some(archive) = self.archive.as_ref().filter(|_| !self.entries.is_empty()) else { return (0, canvas) };
+        if self.entries.is_empty() && self.added.is_empty() {
+            return (0, canvas);
+        }
+        // What was no archive becomes one, to hold more than the canvas.
+        let archive = self.archive.as_ref().filter(|_| !self.entries.is_empty()).map_or(&[][..], |archive| archive);
         let is_canvas = |entry: &&Entry| matches!(entry.name.as_str(), "canvas.fig" | "canvas");
         let mut zip = ZipWriter { old: archive, ..ZipWriter::default() };
         for entry in self.entries.iter().filter(|entry| !is_canvas(entry)) {
             zip.add(&entry.name, entry.method, entry.crc, entry.size, &archive[entry.data.clone()]);
+        }
+        for (name, crc, bytes) in &self.added {
+            zip.add(name, 0, *crc, bytes.len() as u32, bytes);
         }
         let name = self.entries.iter().find(is_canvas).map_or("canvas.fig", |entry| &entry.name);
         zip.add(name, 0, crate::crc32(&canvas), canvas.len() as u32, &canvas);

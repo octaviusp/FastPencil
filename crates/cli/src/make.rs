@@ -5,14 +5,17 @@ use std::process::{Command, Output, Stdio};
 
 use fastpencil_core::code::{self, Generated, Language};
 use fastpencil_core::components::{self, Component};
-use fastpencil_core::edit::{Edited, Made};
+use fastpencil_core::edit::{Edited, Given, Made, run_with};
 use fastpencil_core::file::{Lock, lock_folder};
 use fastpencil_core::live::State;
+use fastpencil_core::media;
+use fastpencil_core::page;
 use fastpencil_core::select::{self, Outline, RecordId, fold};
 use fastpencil_core::{Error, FigFile, workspace};
 
 use crate::args::Args;
 use crate::json::Json;
+use crate::marked::Marks;
 use crate::{load, see};
 
 /// The components a query names in one file, the definition winning over its instances.
@@ -40,7 +43,9 @@ fn wanted(file: &FigFile, queries: &[String]) -> fastpencil_core::Result<Wanted>
         .iter()
         .map(|query| {
             let components = components_named(&catalog, query);
-            if components.is_empty() {
+            if let Some(found) = inside(file, &outline, query) {
+                vec![found]
+            } else if components.is_empty() {
                 // Any layer can be turned into a component's code.
                 select::records(&outline, query).into_iter().map(|r| (r, outline.layer(r).id(), outline.path(r))).collect()
             } else {
@@ -49,6 +54,17 @@ fn wanted(file: &FigFile, queries: &[String]) -> fastpencil_core::Result<Wanted>
         })
         .collect();
     Ok(Wanted { catalog, named })
+}
+
+/// A layer inside a copy, by the copy's id and the way to it: it is drawn as the copy has it, and
+/// its code is that of the component's own layer.
+fn inside(file: &FigFile, outline: &Outline, query: &str) -> Option<(RecordId, String, String)> {
+    let (copy, _) = select::split_id(query)?;
+    let at = outline.page_of(file.doc.index.find(select::parse_id(copy)?)?)?;
+    let page = page::build(file, &page::variables(file), at).ok()?;
+    let (_, node) = select::find(std::slice::from_ref(&page), query).ok()?;
+    let record = file.doc.index.find(page.nodes[node as usize].guid)?;
+    Some((record, page.address(node), format!("{}/{}", page.name, page.path(node))))
 }
 
 fn resolve(paths: &[PathBuf], queries: &[String], listed: &[Wanted]) -> Result<(), String> {
@@ -217,6 +233,12 @@ pub fn shot(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
     Ok(())
 }
 
+/// A picture of layers named by their ids, joined by `+`, of one page.
+pub fn picture(args: &Args, path: &Path, ids: &str, to: &Path) -> Result<(), String> {
+    ready(to)?;
+    render(path, ids, args.scale.unwrap_or(2.0), args.bg.as_deref(), to)
+}
+
 /// The one page a query names, by id or name.
 fn page<'a>(paths: &'a [PathBuf], query: &str) -> Result<Option<(&'a Path, String)>, String> {
     let found = load::each(paths, |file| {
@@ -335,8 +357,12 @@ fn lock_folders(paths: &[PathBuf]) -> Result<Vec<Lock>, String> {
 
 /// Runs a script on one file, or with `--all` on each. A file is written once, after every op
 /// applied, and none is until the script has run on them all.
-pub fn edit(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), String> {
+/// `marks` are the layers `*` stands for in each, with `--highlight`.
+pub fn edit(args: &Args, paths: &[PathBuf], marks: &Marks, out: &mut String) -> Result<(), String> {
     let script = script(&args.rest, std::io::stdin().lock())?;
+    if paths.len() > 1 && !args.all && args.highlight {
+        return Err(format!("what is highlighted is in {} files: name one with -f, or change all with --all\n  {}", paths.len(), paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n  ")));
+    }
     if paths.len() > 1 && !args.all {
         return Err(format!("edit changes one file and there are {}: name it with -f <file>, or change them all with --all", paths.len()));
     }
@@ -345,11 +371,14 @@ pub fn edit(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
         return Err("-o draws one file: leave it out, or name the file with -f".into());
     }
     args.out.as_deref().map_or(Ok(()), ready)?;
+    // Read and downloaded first: nobody else waits for that.
+    let shelf = media::gather(&script);
     // Held from the read to the write, so agents that edit one file at once take turns.
     let turns = lock_folders(paths)?;
     let change = |path: &PathBuf| {
         let mut file = FigFile::open_to_edit(path)?;
-        let edited = fastpencil_core::edit::run_in(&mut file, &script, args.area.as_deref())?;
+        let marked = marks.iter().find(|(known, _)| known == path).map_or(&[][..], |(_, ids)| ids);
+        let edited = run_with(&mut file, &script, &Given { area: args.area.as_deref(), marked, shelf: shelf.clone() })?;
         Ok((file, edited))
     };
     let mut ready = Vec::new();

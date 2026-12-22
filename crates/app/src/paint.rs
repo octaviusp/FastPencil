@@ -1,6 +1,7 @@
 //! One frame: the page, the marks over it, the panels. Each is one draw call, and only what
 //! changed is built again: a pan rebuilds the marks and nothing else.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -18,7 +19,9 @@ use crate::gpu::{Camera, Upload};
 use crate::icons::Icon;
 use crate::images::{self, Pixels};
 use crate::motion::{ease, spring};
+use crate::over;
 use crate::panels;
+use crate::play::{self, Theater};
 use crate::thumbs::{self, Studio};
 use crate::ui::{ACCENT, ALL, Box4, COMPONENT, DIM, GROUND, Kept, TEXT, Ui, white};
 use crate::viewer::{Action, Viewer};
@@ -41,10 +44,11 @@ pub struct Loader {
     ask: Sender<Wanted>,
     done: Receiver<Decoded>,
     studio: Studio,
+    theater: RefCell<Theater>,
 }
 
 impl Loader {
-    pub fn new(wake: impl Fn() + Send + Clone + 'static) -> Self {
+    pub fn new(wake: impl Fn() + Send + Sync + Clone + 'static) -> Self {
         let (ask, asked) = channel::<Wanted>();
         let (give, done) = channel();
         let asked = Arc::new(Mutex::new(asked));
@@ -62,7 +66,7 @@ impl Loader {
                 }
             });
         }
-        Self { ask, done, studio: Studio::new(wake) }
+        Self { ask, done, theater: RefCell::new(Theater::new(wake.clone())), studio: Studio::new(wake) }
     }
 
     /// Asks for the images in view at the size they show, once per size.
@@ -71,12 +75,23 @@ impl Loader {
         let (from, to) = (viewer.to_page(view.x0, view.y0), viewer.to_page(view.x1, view.y1));
         let seen = Rect::from_points(from, to);
         let pixels = viewer.camera().zoom * viewer.scale;
-        let Some(doc) = viewer.doc_mut() else { return };
+        let calm = viewer.calm;
+        let mut theater = self.theater.borrow_mut();
+        let Some(doc) = viewer.doc_mut() else { return theater.show(Vec::new(), |_| None) };
+        let mut playing = Vec::new();
         for image in &mut doc.images {
             // In steps, so a zoom in progress does not decode at every size on its way.
             let shown = ((f64::from(image.side) * pixels) as usize).clamp(128, 4096);
             let side = if shown <= 1024 { shown.next_power_of_two() } else { shown.next_multiple_of(512) };
-            if side <= image.asked || !image.places.iter().any(|place| place.overlaps(seen)) {
+            if !image.places.iter().any(|place| place.overlaps(seen)) {
+                continue;
+            }
+            let moves = !calm && *image.moves.get_or_insert_with(|| doc.file.image(&image.hash).is_some_and(|data| play::moves(&data)));
+            if moves {
+                playing.push(((doc.path.clone(), image.hash.clone()), side));
+            }
+            // What plays brings its own pictures, once it has begun.
+            if side <= image.asked || moves && theater.plays(&(doc.path.clone(), image.hash.clone())) {
                 continue;
             }
             image.asked = side;
@@ -84,14 +99,31 @@ impl Loader {
                 let _ = self.ask.send(Wanted { file: doc.path.clone(), hash: image.hash.clone(), data: data.into_owned(), side });
             }
         }
+        playing.sort_by_key(|(_, side)| std::cmp::Reverse(*side));
+        playing.truncate(play::MOST);
+        theater.show(playing, |(_, hash)| doc.file.image(hash).map(std::borrow::Cow::into_owned));
+    }
+
+    /// Stops all that plays, until the next frame is drawn: nobody sees the window.
+    pub fn rest(&self) {
+        self.theater.borrow_mut().show(Vec::new(), |_| None);
     }
 
     pub fn take(&self, viewer: &mut Viewer) {
         self.studio.take(viewer);
+        let mut theater = self.theater.borrow_mut();
+        let mut ready = Vec::new();
         while let Ok(decoded) = self.done.try_recv() {
-            let Some(texture) = images::upload(&viewer.gpu, &decoded.pixels) else { continue };
-            for doc in viewer.docs.iter_mut().filter(|doc| doc.path == decoded.file) {
-                let at = doc.images.iter().position(|image| image.hash == decoded.hash);
+            let name = (decoded.file, decoded.hash);
+            // A still that comes late does not stop what plays by now.
+            if !theater.plays(&name) {
+                ready.extend(images::upload(&viewer.gpu, &decoded.pixels).map(|texture| (name, texture)));
+            }
+        }
+        ready.extend(theater.take(&viewer.gpu));
+        for ((file, hash), texture) in ready {
+            for doc in viewer.docs.iter_mut().filter(|doc| doc.path == file) {
+                let at = doc.images.iter().position(|image| image.hash == hash);
                 if let (Some(at), Some(upload)) = (at, doc.upload.as_mut()) {
                     upload.set_image(at, texture.clone());
                 }
@@ -142,7 +174,11 @@ impl Painter {
         marks(viewer, &mut ui);
         let (scene, hits) = ui.finish();
         viewer.mark_hits = hits;
-        viewer.gpu.refill(&mut self.marks_upload, self.marks.end(scene));
+        let scene = self.marks.end(scene);
+        viewer.gpu.refill(&mut self.marks_upload, scene);
+        if let Some(upload) = &mut self.marks_upload {
+            over::hang(viewer, &scene.images, upload);
+        }
         viewer.stale = false;
 
         let (width, height) = (viewer.size.0 * viewer.scale, viewer.size.1 * viewer.scale);
@@ -208,15 +244,16 @@ fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
         ui.fill(corners(rect), 0.0, [r, g, b, 0.10], ALL);
         ui.ring(corners(rect), 0.0, 1.0, [r, g, b, 0.9], ALL);
     }
+    over::highlighted(viewer, doc, ui, view);
     work(viewer, doc, ui);
     // What floats is over all that is on the page, the agents too.
-    if let Some(rect) = doc.selected().filter(|_| viewer.marquee().is_none()) {
+    if let Some(rect) = doc.selected().filter(|_| viewer.marquee().is_none() && viewer.carries.is_empty()) {
         let size = format!("{} × {}", tenth(rect.width()), tenth(rect.height()));
         let name = match doc.selection[..] {
             [node] => page.nodes[node as usize].name.clone(),
             _ => format!("{} selected", doc.selection.len()),
         };
-        actions(ui, &name, &size, viewer.to_screen(rect), view);
+        actions(ui, &name, &size, viewer.to_screen(rect), view, viewer.picked_glows());
     }
     if doc.whole().is_some_and(|whole| !viewer.to_screen(whole).overlaps(view)) {
         let text = "Nothing here. Show everything";
@@ -227,6 +264,7 @@ fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
         ui.text(text, x + 18.0, y, 13.0, false, TEXT, took, ALL);
         ui.hit(rect, Action::ZoomFit);
     }
+    over::carried(viewer, doc, ui, view);
 }
 
 /// The agents at work: lights around what each one works on, a glow on what it just touched, and
@@ -399,7 +437,7 @@ fn sketch(viewer: &Viewer, ui: &mut Ui<Action>, agent: &Agent, view: Rect) {
     pointer(ui, (from.0 + (to.0 - from.0) * go, from.1 + (to.1 - from.1) * go), &agent.name, agent.color(), 1.0, view);
 }
 
-fn corners(rect: Rect) -> Box4 {
+pub fn corners(rect: Rect) -> Box4 {
     [rect.x0, rect.y0, rect.x1, rect.y1].map(|value| value as f32)
 }
 
@@ -614,8 +652,9 @@ fn tenth(value: f64) -> f64 {
 }
 
 /// The card by what is picked: its name and size, and the ways to take it elsewhere.
-fn actions(ui: &mut Ui<Action>, name: &str, size: &str, by: Rect, view: Rect) {
-    let buttons = [(Icon::Image, "Copy PNG", Action::CopyImage), (Icon::Code, "Code", Action::CopyCode), (Icon::Copy, "Reference", Action::CopyReference), (Icon::Export, "Export", Action::Export)];
+fn actions(ui: &mut Ui<Action>, name: &str, size: &str, by: Rect, view: Rect, glows: bool) {
+    let highlight = if glows { "Highlighted" } else { "Highlight" };
+    let buttons = [(Icon::Spark, highlight, Action::Highlight), (Icon::Image, "Copy PNG", Action::CopyImage), (Icon::Code, "Code", Action::CopyCode), (Icon::Copy, "Reference", Action::CopyReference), (Icon::Export, "Export", Action::Export)];
     let (name_wide, size_wide) = (ui.width(name, 12.5, true).min(180.0), ui.width(size, 12.0, false));
     let widths = buttons.each_ref().map(|(_, text, _)| ui.width(text, 12.5, false) + 40.0);
     let total = 14.0 + name_wide + 8.0 + size_wide + 12.0 + widths.iter().sum::<f32>() + 4.0;
@@ -634,8 +673,9 @@ fn actions(ui: &mut Ui<Action>, name: &str, size: &str, by: Rect, view: Rect) {
         if ui.hovered(area) {
             ui.fill(area, 8.0, white(0.1), ALL);
         }
-        ui.icon(icon, (x + 17.0, middle), 14.0, DIM, ALL);
-        ui.text(text, x + 30.0, middle, 12.5, false, TEXT, width, ALL);
+        let lit = glows && icon == Icon::Spark;
+        ui.icon(icon, (x + 17.0, middle), 14.0, if lit { over::AMBER } else { DIM }, ALL);
+        ui.text(text, x + 30.0, middle, 12.5, false, if lit { over::AMBER } else { TEXT }, width, ALL);
         ui.hit(area, action);
         x += width;
     }

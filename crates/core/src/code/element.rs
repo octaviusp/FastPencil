@@ -396,14 +396,18 @@ impl<'a> Lowering<'a> {
     }
 
     fn picture(&self, layer: &Layer, parent: Parent) -> Element {
-        let mut element = self.leaf("img", layer, parent);
+        let video = layer.fills.iter().rev().find_map(|paint| if let Paint::Image { video, .. } = paint { Some(*video) } else { None }) == Some(true);
+        let mut element = self.leaf(if video { "video" } else { "img" }, layer, parent);
         if let Some(hash) = image(layer) {
-            element.attributes = vec![("src", style::asset(hash)), ("alt", layer.name.clone())];
+            element.attributes = vec![("src", style::asset(hash)), (if video { "aria-label" } else { "alt" }, layer.name.clone())];
+            if video {
+                element.attributes.extend(["autoPlay", "muted", "loop", "playsInline"].map(|flag| (flag, String::new())));
+            }
         }
         element.css.push(("object-fit", "cover".into()));
         let mut paint = Css::new();
         style::paint(self.sheet, layer, None, &mut paint);
-        if self.whole {
+        if self.whole && !video {
             // A use may show another image, which only CSS can set from outside.
             element.css.extend(image(layer).map(|hash| ("content", format!("url(\"./{}\")", style::asset(hash)))));
         } else {

@@ -38,7 +38,7 @@ It works in Claude Code and Codex. From your next session, start with `/fastpenc
    └──────────── a picture, or "Button" 12:34 in design.fig ◄───────┘
 ```
 
-The file is all they share. Agents change it through the CLI; the app only reads it. Nothing leaves your Mac: there is no server, no account and no AI inside.
+The file is all they share. Agents change it through the CLI, and so does the app when you drop or paste something. Nothing leaves your Mac: there is no server, no account and no AI inside. The network is used only to fetch a picture whose address you or your agent gave.
 
 ## In the window
 
@@ -47,9 +47,17 @@ The file is all they share. Agents change it through the CLI; the app only reads
 - **Move.** Scroll or pinch, or hold the space bar and drag. `⇧1` fits everything, `⇧2` what you picked.
 - **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`).
 - **Pick.** Click a screen, and double-click to go inside it. `⇧` click or drag a box for several; `⌘A` picks all.
+- **Drop and paste.** Drag pictures, GIFs and videos onto the canvas, or paste them, a file or the address of one with `⌘V`. You see where each will go before you let go: in a frame, or as the fill of a shape (`⌥` puts it on top instead). GIFs and videos play in place, muted. `⌘Z` takes back the last one.
+- **Highlight.** `H`, or **Highlight** under what you picked, marks up to 100 layers for your agent, with a light running around each. Then say "round the corners of what I highlighted": no names of pages or layers needed.
 - **Take it.** `⌘C` copies a PNG, `⌥⌘C` its React code, and `⇧⌘C` a reference that tells an agent which layer you mean. `⌘E` exports a PNG of each thing you picked.
 
-The agent does the same from the command line: `fastpencil export` writes React, HTML or PNG, one layer or every component at once.
+The agent reads your highlights with `fastpencil highlighted` and works on them with `--highlight`:
+
+```bash
+fastpencil edit --highlight 'radius=12'        # every highlighted layer, in whatever file it is
+```
+
+It also takes things out from the command line: `fastpencil export` writes React, HTML or PNG, one layer or every component at once.
 
 ## Several agents, one design
 
@@ -78,7 +86,7 @@ The window's numbers are one run a file. With six agents editing a page of 2,900
 
 ## What it does not do
 
-Editing by hand, multiplayer over a network, prototypes, and making variants, images or vector paths. The same file opens in OpenPencil for those. It runs on macOS with Apple silicon only.
+Editing by hand, multiplayer over a network, prototypes, SVG import, and making variants or vector paths. The same file opens in OpenPencil for those. It runs on macOS with Apple silicon only.
 
 ## Credits and licenses
 

@@ -21,11 +21,12 @@ use open_pencil_fig::index::guid_string;
 #[cfg(test)]
 pub(super) use follow::out_of_date;
 pub use values::hex;
-pub use words::fonts;
-use words::{Op, Word, numbered, ops};
+pub use words::{fonts, sources};
+use words::{Op, Word, numbered, ops, starred};
 
 use super::{Edit, Target};
 use crate::page::{self, Page};
+use crate::media::Shelf;
 use crate::select;
 use crate::{Error, FigFile, Result};
 
@@ -87,6 +88,7 @@ struct Run<'e, 'f> {
     bound: HashSet<u64>,
     /// What every bound layer showed before a token, a mode or a place in one changed.
     before: Option<follow::Before>,
+    shelf: &'e Shelf,
 }
 
 /// Runs a script of ops. The file changes in memory only, and an error leaves the caller to drop it.
@@ -94,14 +96,35 @@ pub fn run(file: &mut FigFile, script: &str) -> Result<Vec<Made>> {
     Ok(run_in(file, script, None)?.made)
 }
 
-/// As [`run`], for an agent that owns one layer: names mean the layers in it, components may come
-/// from anywhere, and an op on anything else fails. Agents side by side cannot undo each other.
+/// As [`run`], for an agent that owns one layer.
 pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Edited> {
+    run_with(file, script, &Given { area, ..Given::default() })
+}
+
+/// What a script comes with.
+#[derive(Default)]
+pub struct Given<'a> {
+    /// The one layer an agent owns: names mean the layers in it, components may come from
+    /// anywhere, and an op on anything else fails. Agents side by side cannot undo each other.
+    pub area: Option<&'a str>,
+    /// The layers the person highlighted, which `*` stands for.
+    pub marked: &'a [String],
+    /// What `src=` names, read before; what is not here is read as it is met.
+    pub shelf: Shelf,
+}
+
+/// As [`run`], with all that a script can come with.
+pub fn run_with(file: &mut FigFile, script: &str, given: &Given) -> Result<Edited> {
+    let area = given.area;
     let ops = ops(script)?;
     if ops.is_empty() {
         return fail("nothing to do: an edit is ops separated by “;”, as in set \"Title\" text=\"Hello\"");
     }
     let mut edit = Edit::new(file);
+    let named = |op: &Op| op.words[0].key.is_some() || op.words.iter().any(|word| word.key.is_none() && !word.quoted && word.value.starts_with('*'));
+    if !given.marked.is_empty() && !ops.iter().any(named) {
+        return fail("say * for each highlighted layer, as in set * radius=8, or give only the keys: radius=8");
+    }
     let ties = ops.iter().any(|op| matches!(op.words[0].value.as_str(), "use" | "mv" | "component" | "dup") || op.words.iter().any(|word| word.prop));
     let before = if ties { edit.knots() } else { HashSet::new() };
     let mut run = Run {
@@ -118,6 +141,7 @@ pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Ed
         slants: Vec::new(),
         bound: HashSet::new(),
         before: None,
+        shelf: &given.shelf,
     };
     if let Some(area) = area {
         run.area = Some(run.own(area)?.target.guid);
@@ -130,7 +154,7 @@ pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Ed
             wrong.waiting += 1;
             continue;
         }
-        match run.op(&op.words) {
+        match run.each(&op.words, given.marked) {
             Ok(()) => {}
             Err(Error::Edit(message)) => {
                 wrong.told.push(format!("op {}: {message}\n    {}", at + 1, op.short()));
@@ -187,7 +211,26 @@ fn refuse_knots(edit: &Edit, before: &HashSet<(u64, u64)>) -> Result<()> {
 }
 
 impl Run<'_, '_> {
+    /// Runs an op, once for each highlighted layer when it says so.
+    fn each(&mut self, op: &[Word], marked: &[String]) -> Result<()> {
+        let each = starred(op, marked)?;
+        if let [one] = &each[..] {
+            return self.op(one);
+        }
+        // What is in another that goes is gone with it.
+        let ids: HashSet<u64> = marked.iter().filter_map(|id| select::parse_id(id)).collect();
+        let within = |guid: u64| self.edit.above(guid).iter().any(|above| *above != guid && ids.contains(above));
+        let goes: Vec<bool> = marked.iter().map(|id| op[0].value == "rm" && select::parse_id(id).is_some_and(within)).collect();
+        for ((words, id), _) in each.iter().zip(marked).zip(goes).filter(|(_, goes)| !goes) {
+            self.op(words).map_err(|error| if let Error::Edit(message) = error { Error::Edit(format!("on {id}: {message}")) } else { error })?;
+        }
+        Ok(())
+    }
+
     fn op(&mut self, op: &[Word]) -> Result<()> {
+        if let Some(key) = &op[0].key {
+            return fail(format!("{key}={0} is no op by itself: write set <node> {key}={0}", op[0].value));
+        }
         let verb = op[0].value.as_str();
         let plain: Vec<&str> = op[1..].iter().filter(|word| word.key.is_none()).map(|word| word.value.as_str()).collect();
         let pairs: Vec<&Word> = op[1..].iter().filter(|word| word.key.is_some()).collect();
@@ -250,7 +293,7 @@ fn misused(verb: &str, words: &[Word]) -> Result<()> {
     let form = match verb {
         "set" => "set <node> key=value ...",
         "new" if words.first().is_some_and(|word| word.key.is_none() && word.value == "page") => "new page \"<name>\"",
-        "new" => "new <frame|rect|ellipse|text> \"<name>\" in <node> key=value ...",
+        "new" => "new <frame|rect|ellipse|text|image> \"<name>\" in <node> key=value ...",
         "use" => "use <component> in <node> key=value ... \"Prop\"=\"value\"",
         "mv" => "mv <node> in <node> [at=0], or mv <page> at=0",
         "dup" => "dup <node> key=value ...",

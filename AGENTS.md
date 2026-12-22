@@ -29,12 +29,16 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/core/src/page.rs`, `scene.rs` | A page resolved, then as GPU primitives |
 | `crates/core/src/workspace.rs` | Named folders of designs, for the CLI and the app |
 | `crates/core/src/lint.rs`, `edit/ops/meant.rs` | What shows wrong in a design, and the words of other tools that errors translate |
+| `crates/core/src/media.rs` | What a picture, GIF or video is and how large, by its first bytes; downloads |
 | `crates/core/src/live.rs` | Tells the viewer who works where |
+| `crates/core/src/highlight.rs`, `cli/src/marked.rs` | What the person highlighted: a list the window writes and `--highlight` reads |
 | `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates |
 | `crates/cli` | Arguments, teams, output. `src/help.txt` is the contract |
 | `crates/app` | The Metal viewer. `viewer.rs` is state, `paint.rs` a frame, `window.rs` AppKit |
 | `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
+| `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | Things dropped and pasted: read and put in the design, where they go, what the person does, and how it looks |
+| `crates/app/src/play.rs` | GIFs and videos that play while in view, each on a thread of its own |
 | `crates/app/src/home.rs`, `thumbs.rs` | The designs of the start screen, and their pictures, drawn on a thread of their own |
 | `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |
 | `fixtures` | Designs the tests run on |
@@ -44,8 +48,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 
 - An edit changes only the fields it names. Unknown fields and other entries are copied as bytes.
 - Every op of a script applies or none does. Saves write beside the file, then rename.
-- The app never changes a design; all it makes is empty ones, under a name that is free, and workspaces. The CLI holds
-  the folder's lock from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
+- The app changes a design only for what a person drops, pastes or takes back, through the core's own edit and under the
+  same lock. Else it makes empty ones, under a name that is free, and workspaces. The CLI holds the folder's lock from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
   sorted order. The workspace list has its own lock.
 - An edit that would leave a component inside itself, or remove one still shown, fails.
 - `edit --in <area>` changes nothing outside the area, whatever the script names.
@@ -61,7 +65,13 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 - Work in a temporary folder is shown in the app only when a person opens it.
 - `live.rs` writes who works where to one small file on this Mac, and the app reads it. It is news, not data: a
   design is whole without it.
-- No AI, network access or telemetry in the app or the CLI.
+- What is highlighted is not in the design: it is a list on this Mac, 100 layers a file at most. Only a person clears it, or
+  `highlighted clear`.
+- A picture is stored as it came, once per design, by the SHA-1 of its bytes. Nothing is decoded in the CLI.
+- Nothing a frame under way reads is written again: buffers and the table of textures are new when they change. Else the
+  GPU faults, and macOS then ignores every later frame of the window. `--bench` tells the frames refused.
+- What moves (videos, lights) stops when nobody sees the window, and with Reduce Motion on.
+- No AI or telemetry in the app or the CLI. The network is used only for an address given in `src=` or pasted.
 
 ## Checks
 

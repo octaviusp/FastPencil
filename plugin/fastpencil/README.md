@@ -22,7 +22,7 @@ Recipes for other motion are not included: they come from transitions.dev, insta
 
 ## Use
 
-`scripts/install.sh`, at the root of the repository, installs it for Claude Code and Codex with the `fastpencil` CLI it needs. `openpencil` is optional, for variants, component properties, images and vectors.
+`scripts/install.sh`, at the root of the repository, installs it for Claude Code and Codex with the `fastpencil` CLI it needs. `openpencil` is optional, for variants, component properties and vectors.
 
 To try it in Claude Code without installing:
 

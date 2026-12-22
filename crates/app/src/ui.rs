@@ -138,6 +138,15 @@ impl<A> Ui<'_, A> {
 
     /// The picture of that name over a box, once it is there.
     pub fn picture(&mut self, name: &str, rect: Box4, radius: f32, clip: u32) {
+        self.hang(name, rect, radius, 1.0, clip);
+    }
+
+    /// As [`Self::picture`], over all and as strong as `opacity`.
+    pub fn picture_at(&mut self, name: &str, rect: Box4, radius: f32, opacity: f32) {
+        self.hang(name, rect, radius, opacity, ALL);
+    }
+
+    fn hang(&mut self, name: &str, rect: Box4, radius: f32, opacity: f32, clip: u32) {
         let size = [rect[2] - rect[0], rect[3] - rect[1]];
         let key = (name.to_owned(), size.map(f32::to_bits));
         let placed = self.pictures.get(&key).copied().unwrap_or_else(|| {
@@ -145,7 +154,7 @@ impl<A> Ui<'_, A> {
             self.pictures.insert(key, placed);
             placed
         });
-        self.canvas.image(placed, (rect[0], rect[1]), size, radius, clip);
+        self.canvas.image(placed, (rect[0], rect[1]), size, radius, opacity, clip);
     }
 
     fn line(&mut self, text: &str, size: f32, bold: bool) -> Rc<Line> {

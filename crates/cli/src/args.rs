@@ -25,10 +25,11 @@ pub enum Command {
     Done,
     Fonts,
     Lint,
+    Highlighted,
     Version,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Args {
     pub command: Command,
     pub rest: Vec<String>,
@@ -47,6 +48,8 @@ pub struct Args {
     /// The color a picture is drawn on, as `#RRGGBB`.
     pub bg: Option<String>,
     pub area: Option<String>,
+    /// The command is about what the person highlighted in the viewer.
+    pub highlight: bool,
     /// What the agent goes by in the viewer.
     pub who: Option<String>,
 }
@@ -70,13 +73,14 @@ fn command(word: &str) -> Option<Command> {
         "d" | "done" => Command::Done,
         "y" | "fonts" => Command::Fonts,
         "l" | "lint" => Command::Lint,
+        "h" | "highlighted" | "highlight" => Command::Highlighted,
         "help" => Command::Help,
         "version" => Command::Version,
         _ => return None,
     })
 }
 
-const COMMANDS: [&str; 18] = ["components", "pages", "tree", "find", "show", "tokens", "fonts", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
+const COMMANDS: [&str; 19] = ["highlighted", "components", "pages", "tree", "find", "show", "tokens", "fonts", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
 
 /// The error for a command there is not, with the one that was probably meant.
 fn unknown(word: &str) -> String {
@@ -89,6 +93,7 @@ fn unknown(word: &str) -> String {
         "variables" | "vars" => "tokens",
         "workspace" | "workspaces" => "ws",
         "view" | "watch" => "open",
+        "marked" | "selection" | "selected" | "focus" => "highlighted",
         "finish" => "done",
         op @ ("set" | "use" | "mv" | "move" | "dup" | "rm" | "delete" | "remove" | "component" | "token" | "update" | "apply") => {
             return format!("unknown command \"{op}\"; what changes a design goes in edit: fastpencil edit 'set \"Title\" text=\"Hello\"'");
@@ -102,8 +107,13 @@ fn unknown(word: &str) -> String {
     format!("unknown command \"{word}\"; did you mean {meant}? `fastpencil help` lists them all")
 }
 
+/// What `--highlight` can be about.
+const ON_MARKS: [Command; 6] = [Command::Edit, Command::Tree, Command::Show, Command::Shot, Command::Export, Command::Lint];
+
 /// The flags, and the commands each is for where it is not for all.
-const FLAGS: [(&str, &[Command]); 17] = [
+const FLAGS: [(&str, &[Command]); 19] = [
+    ("--highlight", &ON_MARKS),
+    ("--highlighted", &ON_MARKS),
     ("-w", &[]),
     ("-f", &[]),
     ("--json", &[]),
@@ -165,6 +175,7 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 }
                 args.bg = Some(format!("#{digits}"));
             }
+            "--highlight" | "--highlighted" => args.highlight = true,
             "--json" => args.json = true,
             "--css" => args.css = true,
             "--all" => args.all = true,
@@ -272,6 +283,8 @@ mod tests {
             ("render Home", "did you mean shot?"),
             ("set Home gap=4", "goes in edit"),
             ("undo", "no undo"),
+            ("pages --highlight", "--highlight goes with"),
+            ("marked", "did you mean highlighted?"),
             ("tree --dept 2", "unknown flag --dept"),
             ("edit x --inn 1:2", "did you mean --in?"),
             ("tree --css", "--css goes with tokens"),

@@ -4,6 +4,7 @@ use open_pencil_scene_graph::variables::{Literal, Variable, VariableType};
 
 use super::{Run, fail, meant};
 use crate::kiwi::Val;
+use crate::media::{self, Media};
 use crate::select;
 use crate::Result;
 
@@ -48,6 +49,19 @@ impl Run<'_, '_> {
             return fail(format!("{value} is not a color: write #RRGGBB, #RRGGBBAA, $variable or none"));
         };
         Ok((Val::List(vec![solid(color, None)]), None))
+    }
+
+    /// A picture or a video by its path or address.
+    pub(super) fn media(&self, from: &str) -> Result<std::borrow::Cow<'_, Media>> {
+        let told = |says: &str| fail(format!("{from}: {says}"));
+        match self.shelf.get(from) {
+            Some(Ok(media)) => Ok(std::borrow::Cow::Borrowed(media)),
+            Some(Err(says)) => told(says),
+            None => match media::load(from).and_then(|bytes| Media::new(bytes).map_err(|refused| refused.says)) {
+                Ok(media) => Ok(std::borrow::Cow::Owned(media)),
+                Err(says) => told(&says),
+            },
+        }
     }
 
     pub(super) fn number(&self, key: &str, value: &str) -> Result<(f32, Option<u64>)> {
@@ -103,6 +117,22 @@ pub fn hex(text: &str) -> Option<[f32; 4]> {
     };
     let part = |at: usize| wide.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()).map(|value| f32::from(value) / 255.0);
     Some([part(0)?, part(2)?, part(4)?, part(6).unwrap_or(1.0)])
+}
+
+/// The paint that shows a picture or a video.
+pub fn picture(media: &Media, fit: &'static str) -> Val {
+    let hash = || Val::Msg(vec![("hash", Val::Bytes(media.hash.to_vec()))]);
+    let (kind, shown) = if media.kind == media::Kind::Video { ("VIDEO", ("video", hash())) } else { ("IMAGE", ("image", hash())) };
+    Val::Msg(vec![
+        ("type", Val::Enum(kind)),
+        ("opacity", Val::Num(1.0)),
+        ("visible", Val::Bool(true)),
+        ("blendMode", Val::Enum("NORMAL")),
+        shown,
+        ("imageScaleMode", Val::Enum(fit)),
+        ("originalImageWidth", Val::Int(media.size.0.into())),
+        ("originalImageHeight", Val::Int(media.size.1.into())),
+    ])
 }
 
 pub fn solid([r, g, b, a]: [f32; 4], variable: Option<u64>) -> Val {

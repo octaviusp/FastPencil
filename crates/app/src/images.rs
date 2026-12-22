@@ -1,5 +1,6 @@
 //! Image files through ImageIO: decoded no larger than they are shown.
 
+use fastpencil_core::media;
 use objc2_core_foundation::{CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, kCFBooleanTrue};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo};
 use objc2_image_io::{
@@ -23,17 +24,36 @@ pub fn emoji(glyph: u16, side: usize) -> Option<Pixels> {
     fastpencil_core::coretext::emoji(glyph, side).map(|(width, height, bytes)| Pixels { width, height, bytes })
 }
 
-/// Decodes an image so its longer side is at most `limit` pixels.
+/// Decodes an image, or the first picture of a video, so its longer side is at most `limit` pixels.
 pub fn decode(data: &[u8], limit: usize) -> Option<Pixels> {
-    let data = CFData::from_bytes(data);
+    match media::head(data) {
+        Ok((media::Kind::Video, _)) => crate::play::poster(data, limit),
+        _ => Source::new(data)?.decode(0, limit),
+    }
+}
+
+/// An image file ready to give its frames.
+pub struct Source(CFRetained<CGImageSource>);
+
+impl Source {
+    pub fn new(data: &[u8]) -> Option<Self> {
+        // SAFETY: the source keeps the data, a copy of its own.
+        unsafe { CGImageSource::with_data(&CFData::from_bytes(data), None) }.map(Self)
+    }
+
+    pub fn decode(&self, frame: usize, limit: usize) -> Option<Pixels> {
+        thumbnail(&self.0, frame, limit)
+    }
+}
+
+fn thumbnail(source: &CGImageSource, frame: usize, limit: usize) -> Option<Pixels> {
     // SAFETY: the options name ImageIO's own keys with values of the types it documents.
     let image = unsafe {
-        let source = CGImageSource::with_data(&data, None)?;
         let limit = CFNumber::new_i64(limit as i64);
         let on: &CFType = kCFBooleanTrue?.as_ref();
         let keys = [kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize];
         let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &[on, on, limit.as_ref()]);
-        source.thumbnail_at_index(0, Some(options.as_opaque()))?
+        source.thumbnail_at_index(frame, Some(options.as_opaque()))?
     };
     let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
     let mut bytes = vec![0u8; width * height * 4];

@@ -21,6 +21,7 @@ use objc2_quartz_core::{CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLink
 use crate::bell::Bell;
 use crate::bench::Bench;
 use crate::gpu::{FORMAT, Gpu};
+use crate::intake::{self, Intake, Item, Source};
 use crate::paint::{Loader, Painter};
 use crate::reader::Reader;
 use crate::viewer::{Clip, Key, Mods, Viewer};
@@ -115,6 +116,10 @@ define_class!(
 
         #[unsafe(method(imageReady))]
         fn image_ready(&self) {
+            // What plays rests while nobody can see it; the next frame drawn starts it again.
+            if self.window().is_some_and(|window| !window.occlusionState().contains(NSWindowOcclusionState::Visible)) {
+                self.ivars().loader.rest();
+            }
             self.with(|viewer| self.ivars().loader.take(viewer));
         }
 
@@ -195,7 +200,69 @@ define_class!(
             !self.ivars().typing.get() && mods(event).command && self.pressed(event)
         }
     }
+
+    // SAFETY: the methods have the protocol's signatures.
+    unsafe impl NSDraggingDestination for View {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.dragging(sender, offered(&sender.draggingPasteboard()))
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            // What it is was read when it came in: a move only says where.
+            self.dragging(sender, Vec::new())
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.with(Viewer::away);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn dropped(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let items = offered(&sender.draggingPasteboard());
+            let (x, y) = self.over(sender);
+            let done = !items.is_empty();
+            self.with(|viewer| if done { viewer.dropped(items, x, y, option_down()) } else { viewer.away() });
+            done
+        }
+    }
 );
+
+/// Whether ⌥ is held now: a drag sends no event of its own to ask.
+fn option_down() -> Mods {
+    Mods { option: NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option), ..Mods::default() }
+}
+
+/// The things a drag or the clipboard holds, each with the ways to get it, best first.
+fn offered(board: &NSPasteboard) -> Vec<Item> {
+    // SAFETY: the types are AppKit's own names.
+    let (file, web, html, string, png, tiff) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeHTML, NSPasteboardTypeString, NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    let text = |kind: &NSPasteboardType| board.stringForType(kind).map(|text| text.to_string());
+    let path = |item: Retained<NSPasteboardItem>| {
+        let url = NSURL::URLWithString(&*item.stringForType(file)?)?;
+        // Finder names files by number: this is their path.
+        Some(vec![Source::File(url.filePathURL()?.path()?.to_string().into())])
+    };
+    let files: Vec<Item> = board.pasteboardItems().map(|items| items.iter().filter_map(path).collect()).unwrap_or_default();
+    if !files.is_empty() {
+        return files;
+    }
+    let data = [png, tiff].into_iter().find_map(|kind| board.dataForType(kind)).map(|data| Source::Data(data.to_vec()));
+    let address = text(html).and_then(|html| intake::pictured(&html)).or_else(|| text(web).filter(|address| address.starts_with("http"))).map(Source::Address);
+    let written = || text(string).map(|text| intake::named(&text)).unwrap_or_default();
+    match (data, address) {
+        // The picture itself is there but, of one that moves, only a still.
+        (Some(data), Some(Source::Address(address))) if intake::moves(&address) => vec![vec![Source::Address(address), data]],
+        (Some(data), other) => vec![std::iter::once(data).chain(other).collect()],
+        // Several addresses in a text are more than the first.
+        (None, address) => match written() {
+            named if !named.is_empty() => named,
+            _ => address.map(|address| vec![vec![address]]).unwrap_or_default(),
+        },
+    }
+}
 
 const SPACE: u16 = 49;
 
@@ -268,6 +335,11 @@ impl View {
         shared.0.set(Some(NonNull::from(&*view).cast()));
         std::mem::forget(std::sync::Arc::clone(&shared));
         let waker = std::sync::Arc::clone(&shared);
+        view.ivars().viewer.borrow_mut().intake = Intake::new(move || waker.call(sel!(filesChanged)));
+        // SAFETY: the types are AppKit's own names.
+        let kinds = unsafe { [NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardTypeHTML, NSPasteboardTypeString] };
+        view.registerForDraggedTypes(&NSArray::from_slice(&kinds));
+        let waker = std::sync::Arc::clone(&shared);
         view.ivars().viewer.borrow_mut().reader = Some(Reader::new(move || waker.call(sel!(filesChanged))));
         watch(shared);
         view.setLayer(Some(&view.ivars().layer));
@@ -289,6 +361,18 @@ impl View {
         true
     }
 
+    fn over(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> (f64, f64) {
+        let point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        (point.x, point.y)
+    }
+
+    fn dragging(&self, sender: &ProtocolObject<dyn NSDraggingInfo>, items: Vec<Item>) -> NSDragOperation {
+        let (x, y) = self.over(sender);
+        let mut taken = false;
+        self.with(|viewer| taken = viewer.held(items, x, y, option_down()));
+        if taken { NSDragOperation::Copy } else { NSDragOperation::None }
+    }
+
     fn at(&self, event: &NSEvent) -> (f64, f64) {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         (point.x, point.y)
@@ -300,6 +384,7 @@ impl View {
         let Ok(mut viewer) = self.ivars().viewer.try_borrow_mut() else { return };
         act(&mut viewer);
         let (ask, folder) = (std::mem::take(&mut viewer.ask), std::mem::take(&mut viewer.ask_folder));
+        let paste = std::mem::take(&mut viewer.ask_paste);
         let clip = viewer.clip.take();
         let (stale, wake) = (viewer.stale, viewer.wake());
         if let Ok(mut watched) = WATCHED.lock()
@@ -328,6 +413,14 @@ impl View {
         if folder {
             self.ask_folder();
         }
+        if paste {
+            self.paste();
+        }
+    }
+
+    fn paste(&self) {
+        let items = offered(&NSPasteboard::generalPasteboard());
+        self.with(|viewer| viewer.paste(items));
     }
 
     fn pressed(&self, event: &NSEvent) -> bool {
@@ -532,6 +625,11 @@ define_class!(
             true
         }
 
+        #[unsafe(method(applicationWillTerminate:))]
+        fn ends(&self, _: &NSNotification) {
+            crate::play::sweep();
+        }
+
         #[unsafe(method(applicationDidBecomeActive:))]
         fn became_active(&self, _: &NSNotification) {
             if let Some(view) = self.ivars().get() {
@@ -588,9 +686,11 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
     if !measuring {
         viewer.tail = live::folder().map(|folder| Tail::new(folder.join("live")));
         viewer.calm = calm();
+        viewer.list = fastpencil_core::highlight::path();
         // As events name them: whole, with no links on the way.
         viewer.scratch = [std::env::temp_dir(), "/tmp".into(), "/var/folders".into()].iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     }
+    std::thread::spawn(crate::play::sweep);
     files.iter().for_each(|file| viewer.open(file));
     let view = View::new(viewer, bench, started, mtm);
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
@@ -664,5 +764,28 @@ mod tests {
         put(&Clip::Text("\"Button\" 1:2".into()), &board);
         assert_eq!(board.stringForType(string).map(|text| text.to_string()).as_deref(), Some("\"Button\" 1:2"));
         assert!(board.dataForType(png).is_none());
+    }
+
+    #[test]
+    fn a_drag_or_the_clipboard_gives_the_best_there_is() {
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let from_web = |address: &str| vec![Source::Address(address.into())];
+        put(&Clip::Text("https://a.b/c.png\nhttps://a.b/d.mp4".into()), &board);
+        assert_eq!(offered(&board), [from_web("https://a.b/c.png"), from_web("https://a.b/d.mp4")]);
+        put(&Clip::Text("just words".into()), &board);
+        assert_eq!(offered(&board), Vec::<Item>::new());
+        // A browser copies a still of what moves, and says in HTML where the whole of it is.
+        // SAFETY: the type is AppKit's own name.
+        let html = unsafe { NSPasteboardTypeHTML };
+        for (address, first) in [("https://a.b/c.gif", true), ("https://a.b/c.png", false)] {
+            put(&Clip::Png(vec![1, 2, 3]), &board);
+            board.setString_forType(&NSString::from_str(&format!("<img src=\"{address}\">")), html);
+            let (web, still) = (Source::Address(address.into()), Source::Data(vec![1, 2, 3]));
+            assert_eq!(offered(&board), [if first { vec![web, still] } else { vec![still, web] }]);
+        }
+        board.clearContents();
+        let url = NSURL::fileURLWithPath(&NSString::from_str("/tmp/a b.png"));
+        assert!(board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)])));
+        assert_eq!(offered(&board), [vec![Source::File("/tmp/a b.png".into())]]);
     }
 }

@@ -23,6 +23,8 @@ pub struct Shown {
     pub places: Vec<Rect>,
     /// The longer side last asked for, in pixels.
     pub asked: usize,
+    /// Whether it is more than a still, once looked at.
+    pub moves: Option<bool>,
 }
 
 /// A version of a file read from disk, its page ready to be drawn. Made on any thread.
@@ -137,6 +139,7 @@ impl Doc {
                 if let Some(texture) = known.and_then(|known| before.image(known)) {
                     upload.set_image(at, texture);
                     image.asked = known.map_or(0, |known| old[known].asked);
+                    image.moves = known.and_then(|known| old[known].moves);
                 }
             }
         }
@@ -341,7 +344,7 @@ impl Doc {
 
 /// The images a scene places and the largest each is drawn.
 fn shown(scene: &Scene) -> Vec<Shown> {
-    let mut images: Vec<Shown> = scene.images.iter().map(|hash| Shown { hash: hash.clone(), side: 0.0, places: Vec::new(), asked: 0 }).collect();
+    let mut images: Vec<Shown> = scene.images.iter().map(|hash| Shown { hash: hash.clone(), side: 0.0, places: Vec::new(), asked: 0, moves: None }).collect();
     for prim in scene.prims.iter().filter(|prim| prim.paint_kind == 2) {
         let word = |at: u32| scene.words[(prim.paint + at) as usize];
         let (w, h) = (f32::from_bits(word(2)), f32::from_bits(word(3)));

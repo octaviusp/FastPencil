@@ -118,6 +118,8 @@ impl Writer<'_> {
             }
             if *key == "src" {
                 attributes.push(format!("src={{new URL('./{value}', import.meta.url).href}}"));
+            } else if value.is_empty() && element.tag == "video" {
+                attributes.push((*key).to_owned());
             } else {
                 attributes.push(attribute(key, value));
             }

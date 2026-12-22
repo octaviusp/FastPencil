@@ -3,16 +3,20 @@
 
 mod bell;
 mod bench;
+mod carry;
 mod crew;
 mod doc;
 mod gpu;
 mod home;
 mod icons;
 mod images;
+mod intake;
 mod motion;
+mod over;
 mod paint;
 mod palette;
 mod panels;
+mod play;
 mod reader;
 mod script;
 mod shot;

@@ -24,7 +24,7 @@ def grammar(text):
         if line and not line.startswith(" "):
             section, current = line.strip(), ""
             continue
-        if section not in ("LOOK", "MAKE", "TOGETHER", "MANAGE"):
+        if section not in ("LOOK", "HIGHLIGHTED", "MAKE", "TOGETHER", "MANAGE"):
             continue
         head = re.match(r"  (\w)  (\w+)(.*?)(?:\s{2,}|$)", line)
         sub = re.match(r"\s{5}(ws \w+)(.*?)(?:\s{2,}|$)", line)
@@ -41,7 +41,9 @@ def grammar(text):
             commands[current]["flags"] |= {f for group in found for f in group if f}
     ops_block = text.split("EDIT OPS", 1)[1].split("\nNODES", 1)[0]
     ops = set(re.findall(r"^  (set|new|use|component|mv|dup|token|rm)\b", ops_block, re.M))
-    types = set(re.search(r"new <([\w|]+)>", ops_block).group(1).split("|"))
+    types = set(re.search(r"new <([\w|]+)>", ops_block).group(1).split("|")) | set(re.findall(r"^  new (image)\b", ops_block, re.M))
+    for name in re.search(r"--highlight\s+with ([\w, ]+):", text).group(1).replace(" and ", ", ").split(", "):
+        commands[name]["flags"].add("--highlight")
     keys, values = set(), {}
     for word in re.split(r"\n +w h  ", ops_block.split("keys:", 1)[1])[0].split():
         name, _, choices = word.partition("=")
@@ -168,11 +170,13 @@ def check_command(args, stdin, g):
         if script is None:
             yield "edit takes one script, or - with a heredoc"
         else:
-            yield from check_ops(script, g)
+            # On what is highlighted, keys alone are for each of it.
+            bare = "--highlight" in seen and re.match(r"[A-Za-z]+=", script)
+            yield from check_ops(f"set * {script}" if bare else script, g)
         return
     required = len(re.findall(r"<[\w.]+>", re.sub(r"\[[^\]]*\]|-o <[^>]+>", "", usage)))
     most = required + len(re.findall(r"\[(?!-)[^\]]+\]", usage))
-    if "--all" in seen:
+    if "--all" in seen or "--highlight" in seen:
         required = most = 0
     elif "..." in usage:
         most = None

@@ -25,6 +25,8 @@ pub enum Icon {
     Export,
     Code,
     Check,
+    /// A light, on what is highlighted.
+    Spark,
     /// An agent's pointer, and the line around it.
     Cursor,
     CursorEdge,
@@ -54,6 +56,7 @@ impl Icon {
             Self::Export => "M8 10 V2.6 M5 5.4 L8 2.4 L11 5.4 M3 9.6 V12 A1.2 1.2 0 0 0 4.2 13.2 H11.8 A1.2 1.2 0 0 0 13 12 V9.6",
             Self::Code => "M5.6 4.4 L2 8 L5.6 11.6 M10.4 4.4 L14 8 L10.4 11.6",
             Self::Check => "M3.4 8.4 L6.6 11.6 L12.8 4.8",
+            Self::Spark => "M8 1.8 C8.5 5.6 10.4 7.5 14.2 8 C10.4 8.5 8.5 10.4 8 14.2 C7.5 10.4 5.6 8.5 1.8 8 C5.6 7.5 7.5 5.6 8 1.8 Z",
             Self::Cursor | Self::CursorEdge => "M2 2 L14.2 6.9 L8.9 8.9 L6.9 14.2 Z",
         }
     }

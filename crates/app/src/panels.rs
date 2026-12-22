@@ -10,11 +10,13 @@ use crate::crew::{Agent, colors_in, summary};
 use crate::doc::Doc;
 use crate::home::{Design, Project, ago, short};
 use crate::icons::Icon;
+use crate::motion::spring;
+use crate::over::AMBER;
 use crate::paint::dashes;
 use crate::palette::{ROWS, Scope};
 use crate::thumbs::{Card, SHAPE, Wanted};
 use crate::ui::{ACCENT, ALL, Box4, COMPONENT, DIM, FAINT, GROUND, HAIRLINE, PANEL, RAISED, TEXT, Ui, white};
-use crate::viewer::{Action, BAR, COPIED, Viewer};
+use crate::viewer::{Action, BAR, COMES, COPIED, Viewer};
 
 type Paper<'a> = Ui<'a, Action>;
 
@@ -56,8 +58,22 @@ pub fn draw(viewer: &mut Viewer, ui: &mut Paper) {
     let toast = viewer.toast.as_ref().map(|(text, _)| text.as_str());
     for (line, text) in gone.into_iter().chain(toast).enumerate() {
         let width = ui.width(text, 13.0, false).min(w - 112.0) + 32.0;
-        let (x, y) = ((w - width) / 2.0, BAR as f32 + 14.0 + line as f32 * 44.0);
-        ui.float([x, y, x + width, y + 36.0], 18.0);
+        let (mut x, mut y) = ((w - width) / 2.0, BAR as f32 + 14.0 + line as f32 * 44.0);
+        let told = viewer.toast.as_ref().filter(|(said, _)| said == text).map(|(_, since)| since.elapsed().as_secs_f32());
+        let wrong = told.is_some() && viewer.wrong;
+        if let Some(age) = told.filter(|_| !viewer.calm) {
+            // It comes down into place; one that tells of trouble shakes its head too.
+            y -= 16.0 * (1.0 - spring(age / 0.24));
+            x += if wrong { (age * 48.0).sin() * 7.0 * (1.0 - age / COMES).max(0.0) } else { 0.0 };
+        }
+        let sign = if wrong { 22.0 } else { 0.0 };
+        ui.float([x - sign, y, x + width, y + 36.0], 18.0);
+        if wrong {
+            ui.ring([x - sign, y, x + width, y + 36.0], 18.0, 1.0, [1.0, 0.36, 0.36, 0.55], ALL);
+            ui.fill([x - 9.0, y + 10.0, x + 7.0, y + 26.0], 8.0, [1.0, 0.36, 0.36, 1.0], ALL);
+            ui.fill([x - 2.0, y + 13.5, x, y + 19.5], 1.0, white(1.0), ALL);
+            ui.fill([x - 2.0, y + 21.0, x, y + 23.0], 1.0, white(1.0), ALL);
+        }
         ui.text(text, x + 16.0, y + 18.0, 13.0, false, TEXT, width - 32.0, ALL);
     }
 }
@@ -235,6 +251,8 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
         1 => "1 component".to_owned(),
         count => format!("{count} components"),
     };
+    let marks = viewer.marks().count();
+    let highlighted = format!("{marks} highlighted");
     let zoom = format!("{:.0}%", viewer.camera().zoom * 100.0);
     let here = viewer.crew.iter().any(|agent| agent.file == doc.path);
     let mut parts = vec![
@@ -247,6 +265,10 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
     ];
     if here {
         parts.push((Some(Icon::Cursor), if viewer.along { "Following" } else { "Follow" }, Action::Follow));
+    }
+    if marks > 0 {
+        parts.push((Some(Icon::Spark), highlighted.as_str(), Action::Highlighted));
+        parts.push((Some(Icon::Close), "", Action::ClearHighlights));
     }
     // The zoom's number changes on every frame of a pinch; its place does not.
     let wide = |ui: &mut Paper, (icon, text, _): &(Option<Icon>, &str, Action)| match (icon, *text) {
@@ -270,6 +292,7 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
         if let Some(icon) = icon {
             let tint = match icon {
                 Icon::Component => COMPONENT,
+                Icon::Spark => AMBER,
                 Icon::Cursor if viewer.along => ACCENT,
                 _ => DIM,
             };

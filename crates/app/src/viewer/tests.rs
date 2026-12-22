@@ -2,6 +2,7 @@ use fastpencil_core::live::State;
 use open_pencil_fig::index::guid_string;
 
 use super::*;
+use crate::intake::{Item, Source};
 
 /// A copy of a fixture with a board that holds a card, a component with a button in it.
 fn design(name: &str) -> PathBuf {
@@ -749,4 +750,136 @@ fn work_in_a_folder_for_what_is_thrown_away_is_shown_only_when_opened() {
     assert!(viewer.crew[0].busy());
     std::fs::remove_file(live).unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+/// A picture made here, as large as asked.
+fn picture(name: &str, width: usize, height: usize) -> PathBuf {
+    let to = std::env::temp_dir().join(format!("fastpencil-app-{}-{name}.png", std::process::id()));
+    let bytes = [40u8, 90, 200, 255].repeat(width * height);
+    std::fs::write(&to, crate::images::png(&mut crate::images::Pixels { width, height, bytes }).unwrap()).unwrap();
+    to
+}
+
+fn file(path: &Path) -> Vec<Item> {
+    vec![vec![Source::File(path.to_owned())]]
+}
+
+/// Goes on as the window does until something is so.
+fn until(viewer: &mut Viewer, what: &str, so: impl Fn(&Viewer) -> bool) {
+    let start = Instant::now();
+    while !so(viewer) {
+        assert!(start.elapsed() < Duration::from_secs(10), "never {what}: {:?}", viewer.toast);
+        viewer.follow();
+        viewer.animate();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_dropped_picture_goes_where_it_was_shown_and_back_out() {
+    let path = design("drop");
+    let photo = picture("drop", 90, 60);
+    let mut viewer = open(&path);
+    // Over the board, in it; over the copy of the card, beside it: a copy takes no layers.
+    assert!(viewer.held(file(&photo), 330.0, 420.0, Mods::default()));
+    let aimed = |viewer: &Viewer| (viewer.carries[0].place.name.clone(), viewer.carries[0].place.fills);
+    assert_eq!(aimed(&viewer), ("Board".into(), false));
+    assert!(viewer.held(Vec::new(), BUTTON.0, BUTTON.1, Mods::default()));
+    assert_eq!(aimed(&viewer), ("Board".into(), false));
+    assert!(viewer.held(Vec::new(), 100.0, 700.0, Mods::default()));
+    assert_eq!(viewer.carries[0].place.room, None);
+    viewer.dropped(file(&photo), 400.0, 440.0, Mods::default());
+    let shown = viewer.carries[0].place.clone();
+    until(&mut viewer, "landed", |viewer| viewer.carries.is_empty() && !viewer.doc().unwrap().selection.is_empty());
+    let doc = viewer.doc().unwrap();
+    let node = &doc.page.nodes[doc.selection[0] as usize];
+    assert_eq!((node.w, node.h, doc.page.nodes[node.parent as usize].name.as_str()), (90.0, 60.0, "Board"));
+    assert_eq!((node.local.translation().x, node.local.translation().y), (shown.at.0 - 45.0, shown.at.1 - 30.0));
+    let layers = doc.page.nodes.len();
+    viewer.act(Action::Undo);
+    until(&mut viewer, "undone", |viewer| viewer.doc().unwrap().page.nodes.len() == layers - 1);
+    viewer.act(Action::Undo);
+    assert!(viewer.toast.as_ref().unwrap().0.starts_with("Nothing"));
+}
+
+#[test]
+fn a_shape_is_filled_and_gets_back_what_it_had() {
+    let path = design("fill");
+    let photo = picture("fill", 30, 30);
+    let mut viewer = open(&path);
+    change(&path, "new rect Hole in PAGE x=2000 y=500 w=100 h=100 fill=#FF0000");
+    until(&mut viewer, "read", |viewer| viewer.doc().unwrap().page.nodes.iter().any(|node| node.name == "Hole"));
+    let fill = |viewer: &Viewer| viewer.doc().unwrap().page.nodes.iter().find(|node| node.name == "Hole").unwrap().fills.clone();
+    let red = fill(&viewer);
+    viewer.set_camera(Camera { x: 300.0 - 2000.0, y: 100.0, zoom: 1.0 });
+    let hole = (350.0, 650.0);
+    // Held over it with ⌥, it goes on top.
+    assert!(viewer.held(file(&photo), hole.0, hole.1, Mods { option: true, ..Mods::default() }));
+    assert!(!viewer.carries[0].place.fills);
+    viewer.dropped(file(&photo), hole.0, hole.1, Mods::default());
+    until(&mut viewer, "filled", |viewer| fill(viewer) != red && viewer.carries.is_empty());
+    assert!(matches!(fill(&viewer)[..], [fastpencil_core::page::Paint::Image { .. }]));
+    viewer.act(Action::Undo);
+    until(&mut viewer, "put back", |viewer| fill(viewer) == red);
+    // Somebody else's change since is not undone with it.
+    viewer.dropped(file(&photo), hole.0, hole.1, Mods::default());
+    until(&mut viewer, "filled again", |viewer| fill(viewer) != red && viewer.carries.is_empty());
+    let id = viewer.doc().unwrap().page.address(viewer.doc().unwrap().selection[0]);
+    change(&path, &format!("set {id} radius=9"));
+    viewer.act(Action::Undo);
+    until(&mut viewer, "refused", |viewer| viewer.wrong);
+    assert!(viewer.toast.as_ref().unwrap().0.contains("changed since"));
+}
+
+#[test]
+fn what_cannot_be_put_there_says_so_and_leaves_the_file_alone() {
+    let path = design("wrong");
+    let before = std::fs::read(&path).unwrap();
+    let mut viewer = open(&path);
+    let text = std::env::temp_dir().join(format!("fastpencil-app-{}-notes.png", std::process::id()));
+    std::fs::write(&text, "not a picture").unwrap();
+    viewer.paste(file(&text));
+    until(&mut viewer, "refused", |viewer| viewer.wrong);
+    let said = viewer.toast.clone().unwrap().0;
+    assert!(said.contains("notes.png: it is no picture"), "{said}");
+    until(&mut viewer, "gone", |viewer| viewer.carries.is_empty());
+    viewer.paste(Vec::new());
+    assert!(viewer.wrong && viewer.toast.as_ref().unwrap().0.starts_with("Nothing to paste"));
+    assert!(!viewer.held(vec![Vec::new(); 21], 400.0, 440.0, Mods::default()));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // On the start screen there is no canvas yet, but a design opens.
+    viewer.act(Action::Home);
+    viewer.dropped(file(&text), 400.0, 440.0, Mods::default());
+    assert!(viewer.toast.as_ref().unwrap().0.starts_with("Open a design first"));
+    viewer.dropped(file(&path), 400.0, 440.0, Mods::default());
+    assert!(viewer.doc().is_some());
+}
+
+#[test]
+fn highlighted_layers_are_listed_for_agents_and_follow_the_list() {
+    let path = design("marks");
+    let list = std::env::temp_dir().join(format!("fastpencil-app-{}-marks", std::process::id())).join("highlighted");
+    let mut viewer = open(&path);
+    viewer.list = Some(list.clone());
+    viewer.follow();
+    viewer.act(Action::Highlight);
+    assert!(viewer.lights.is_empty() && viewer.toast.as_ref().unwrap().0.starts_with("Click"));
+    // One in a copy too, by its whole address.
+    click(&mut viewer, BUTTON, 2);
+    click(&mut viewer, BUTTON, 2);
+    assert_eq!(picked(&viewer), "Button");
+    assert!(viewer.key(Key::Char('h'), Mods::default()));
+    click(&mut viewer, BOARD, 1);
+    viewer.act(Action::Highlight);
+    let marks = fastpencil_core::highlight::read(&list);
+    assert!(marks.len() == 2 && marks[0].id.contains('/') && marks[0].file == path, "{marks:?}");
+    assert_eq!(viewer.lights.iter().map(|light| light.number).collect::<Vec<_>>(), [1, 2]);
+    assert!(viewer.glows() && viewer.picked_glows());
+    // The same again takes it off; and an agent may clear the list.
+    viewer.act(Action::Highlight);
+    assert_eq!(viewer.lights.len(), 1);
+    std::thread::sleep(Duration::from_millis(5));
+    fastpencil_core::highlight::change(&list, &path, Vec::clear).unwrap();
+    viewer.follow();
+    assert!(viewer.lights.is_empty() && !viewer.glows());
 }

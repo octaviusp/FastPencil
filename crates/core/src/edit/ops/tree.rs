@@ -3,7 +3,7 @@
 use kurbo::Affine;
 use open_pencil_fig::model::NodeType;
 
-use super::find::Layer;
+use super::find::{Layer, column};
 use super::values::{solid, text_data};
 use super::{Run, Word, fail, meant};
 use crate::edit::{Fields, transform, vector};
@@ -14,6 +14,7 @@ use crate::Result;
 impl Run<'_, '_> {
     pub(super) fn create(&mut self, shape: &str, name: &str, parent: &str, pairs: &[&Word]) -> Result<()> {
         let parent = self.container(parent)?;
+        let sides = if shape == "image" { self.natural(parent, pairs)? } else { Vec::new() };
         let guid = self.edit.new_guid(parent);
         let place = self.edit.place(parent, None);
         let (ty, kind) = match shape {
@@ -21,6 +22,7 @@ impl Run<'_, '_> {
             "rect" => ("ROUNDED_RECTANGLE", Kind::Rect),
             "ellipse" => ("ELLIPSE", Kind::Ellipse),
             "text" => ("TEXT", Kind::Text),
+            "image" => ("ROUNDED_RECTANGLE", Kind::Rect),
             _ => return Err(meant::shape(shape)),
         };
         let mut fields = base(guid, place, ty, name);
@@ -36,11 +38,44 @@ impl Run<'_, '_> {
         }
         self.edit.add(guid, vec![0], fields);
         let layer = self.record(guid)?;
-        self.apply(&Layer { kind, ..layer }, pairs, true)?;
+        let pairs: Vec<&Word> = pairs.iter().copied().chain(&sides).collect();
+        self.apply(&Layer { kind, ..layer }, &pairs, true)?;
         self.edit.touch(guid);
         let name = self.name(&guid.into())?;
         self.done("new", guid, name);
         Ok(())
+    }
+
+    /// The sides an image has where the script does not say: its own, or less to fit in its frame,
+    /// and always in proportion.
+    fn natural(&mut self, parent: u64, pairs: &[&Word]) -> Result<Vec<Word>> {
+        let given = |key: &str| pairs.iter().find(|word| word.key.as_deref() == Some(key)).map(|word| word.value.as_str());
+        let Some(from) = given("src") else { return fail("an image needs its file: src=\"/path/photo.png\", or an https address") };
+        let size = self.media(from)?.size;
+        let (wide, tall) = (size.0 as f32, size.1 as f32);
+        if [given("w"), given("h")].iter().all(|side| side.is_none_or(|side| side == "fill")) {
+            // The frame may have been made or resized in this very script.
+            self.write()?;
+        }
+        let above = self.edit.now(parent)?;
+        let laid_out = column(above.stack_mode()).is_some();
+        let room = above.size().map(|size| (size.x as f32, size.y as f32));
+        let sides = match (given("w"), given("h")) {
+            (Some(_), Some(_)) => (None, None),
+            // The room it will fill is known once all is laid out: this is what it is now.
+            (Some("fill"), None) => (None, Some(room.map_or(wide, |room| room.0) * tall / wide)),
+            (None, Some("fill")) => (Some(room.map_or(tall, |room| room.1) * wide / tall), None),
+            (Some(w), None) => (None, Some(self.plain_number("w", w)? * tall / wide)),
+            (None, Some(h)) => (Some(self.plain_number("h", h)? * wide / tall), None),
+            (None, None) => {
+                // A frame that hugs what is in it has no size of its own to fit in.
+                let fit = room.filter(|_| !laid_out).map_or(1.0, |room| (room.0 / wide).min(room.1 / tall).min(1.0));
+                let fit = if fit > 0.0 { fit } else { 1.0 };
+                (Some(wide * fit), Some(tall * fit))
+            }
+        };
+        let side = |key: &str, side: Option<f32>| side.map(|side| Word { key: Some(key.into()), prop: false, quoted: false, value: format!("{}", (side * 100.0).round() / 100.0) });
+        Ok(side("w", sides.0).into_iter().chain(side("h", sides.1)).collect())
     }
 
     /// Whether what is made in a layer is a screen, which hides what passes its edge. A frame in

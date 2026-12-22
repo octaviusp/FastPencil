@@ -6,7 +6,7 @@ use open_pencil_fig::model::TextAutoResize;
 use super::bind::{Binding, member};
 use super::find::Layer;
 use super::paints::{Gradient, shadows};
-use super::values::{positive, style_of, text_data, within};
+use super::values::{picture, positive, style_of, text_data, within};
 use super::{Made, Run, Word, fail, meant};
 use crate::edit::{Fields, field, transform};
 use crate::kiwi::Val;
@@ -15,7 +15,7 @@ use crate::select;
 use crate::Result;
 
 /// The keys that only change how a layer looks, and move nothing.
-const LOOKS: [&str; 9] = ["fill", "shadow", "stroke", "strokeWidth", "radius", "opacity", "clip", "name", "mode"];
+const LOOKS: [&str; 11] = ["fill", "src", "fit", "shadow", "stroke", "strokeWidth", "radius", "opacity", "clip", "name", "mode"];
 
 /// What the pairs of one op come to for a layer, gathered key by key and then written at once.
 struct Change<'a> {
@@ -237,6 +237,29 @@ impl Run<'_, '_> {
                 change.unset("styleIdForFill");
                 change.bindings.push(("", "fills/*", variable));
             }
+            "src" => {
+                if matches!(change.layer.kind, Kind::Text | Kind::Group) {
+                    return fail(format!("src is for frames, rects and ellipses, and this is {}", change.layer.kind.one()));
+                }
+                if change.given("fill").is_some() {
+                    return fail("src and fill are the same place: give one");
+                }
+                let fit = match change.given("fit").unwrap_or("cover") {
+                    "cover" => "FILL",
+                    "contain" => "FIT",
+                    "stretch" => "STRETCH",
+                    "tile" => "TILE",
+                    other => return Err(select::unknown("fit", other, ["cover", "contain", "stretch", "tile"])),
+                };
+                let media = self.media(value)?.into_owned();
+                self.straighten(&change.layer.target);
+                self.edit.file.add_media(&media)?;
+                change.set("fillPaints", Val::List(vec![picture(&media, fit)]));
+                change.unset("styleIdForFill");
+                change.bindings.push(("", "fills/*", None));
+            }
+            "fit" if change.given("src").is_some() => {}
+            "fit" => return fail("fit goes with src: src=\"/path/photo.png\" fit=contain"),
             "stroke" => self.stroke(change, value)?,
             "shadow" => {
                 change.set("effects", shadows(value, change.layer.kind)?);

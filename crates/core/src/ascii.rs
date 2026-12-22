@@ -289,7 +289,7 @@ fn paint(paint: &Paint) -> String {
             let colors: Vec<String> = stops.iter().map(|(_, color)| hex(*color)).collect();
             format!("{kind:?} gradient {}", colors.join(" → ")).to_lowercase()
         }
-        Paint::Image { hash, fit, .. } => format!("image {} ({fit:?})", &hash[..hash.len().min(8)]),
+        Paint::Image { hash, fit, video, .. } => format!("{} {} ({fit:?})", if *video { "video" } else { "image" }, &hash[..hash.len().min(8)]),
     }
 }
 

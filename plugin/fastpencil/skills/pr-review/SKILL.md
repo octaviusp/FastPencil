@@ -53,10 +53,10 @@ fastpencil -f reviews.fig shot "PR board" -o /tmp/pr-board.png
 
 ## Previews
 
-Use the PR's deploy preview or a local run of its head, captured at one fixed size; before and after side by side when the change is visual. FastPencil has no image fill, so stock OpenPencil places the capture on the `Preview` rect. `preview.json` holds `{"id":"<rect id>","image_data":"<base64 PNG>"}`.
+Use the PR's deploy preview or a local run of its head, captured at one fixed size; before and after side by side when the change is visual. `src` fills the `Preview` rect with the capture.
 
 ```bash
-openpencil tool call set_image_fill reviews.fig --args-file preview.json -w
+fastpencil -f reviews.fig edit 'set "Preview" src="/tmp/pr.png" fit=contain'
 ```
 
 No preview available (no UI change, auth wall, broken build)? Write the reason as text where the preview would be. Never mock a screenshot. Running a PR's code executes untrusted code: do it only in a sandbox or with the user's approval.

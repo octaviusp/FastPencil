@@ -9,7 +9,9 @@ import os
 import re
 import subprocess
 import sys
+import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,8 +24,30 @@ def apart(folder: str) -> dict:
     return {**os.environ, "XDG_CONFIG_HOME": f"{folder}/.config"}
 
 
+# Highlighting is the person's, in the viewer: the walk finds three cards already highlighted.
+CARDS = "\n".join(
+    f'new frame "Card {n}" in "Page 1" x={n * 300} w=200 h=100 layout=column fill=#FFFFFF\nnew text "Title" in "Card {n}" text="Card" fill=#18181B' for n in range(3)) + '\ntoken "color/accent" #4F46E5'
+
+
+def highlight(cli: str, folder: str) -> None:
+    design, listed = Path(folder).resolve() / "cards.fig", Path(folder) / ".config/fastpencil/highlighted"
+    for args in (["new", str(design)], ["-f", str(design), "edit", CARDS]):
+        subprocess.run([cli, *args], check=True, capture_output=True, env=apart(folder))
+    listed.parent.mkdir(parents=True, exist_ok=True)
+    listed.write_text("".join(f"{layer}\t{design}\n" for layer in ("1:1", "1:3", "1:5")), encoding="utf-8")
+
+
+def picture(folder: str) -> str:
+    """A small PNG, in place of the pictures the examples name."""
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + b"\x4f\x46\xe5" * 60 for _ in range(40))
+    to = Path(folder) / ".picture"
+    to.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 60, 40, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return str(to)
+
+
 def run(cli: str, script: str, folder: str) -> subprocess.CompletedProcess:
-    script = script.replace("/tmp/", f"{folder}/")
+    script = re.sub(r'src="[^"]*"', f'src="{picture(folder)}"', script.replace("/tmp/", f"{folder}/"))
     # `open` would put a window in front of whoever is at this Mac: only its file is looked at.
     script = f'set -e\nfastpencil() {{ if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
     return subprocess.run(["bash", "-c", script], cwd=folder, env=apart(folder), capture_output=True, text=True, timeout=60)
@@ -52,6 +76,7 @@ def main() -> int:
         blocks = BLOCK.findall(skill.read_text(encoding="utf-8"))
         if skill in WALKS:
             with tempfile.TemporaryDirectory() as folder:
+                highlight(cli, folder)
                 told(skill, "\n".join(blocks), folder)
             continue
         for block in blocks:

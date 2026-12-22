@@ -95,7 +95,7 @@ pub enum Paint {
     Solid(Rgba),
     /// Stops along a gradient whose matrix takes the layer's unit square to the gradient's.
     Gradient { kind: GradientKind, stops: Vec<(f32, Rgba)>, matrix: [f32; 6], opacity: f32 },
-    Image { hash: String, fit: Fit, matrix: [f32; 6], opacity: f32, size: [f32; 2] },
+    Image { hash: String, fit: Fit, matrix: [f32; 6], opacity: f32, size: [f32; 2], video: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,9 +388,10 @@ fn paint(paint: &model::Paint) -> Option<Paint> {
         T::GradientRadial => gradient(GradientKind::Radial),
         T::GradientAngular => gradient(GradientKind::Angular),
         T::GradientDiamond => gradient(GradientKind::Diamond),
-        T::Image => {
+        kind @ (T::Image | T::Video) => {
             use model::ImageScaleMode as M;
-            let hash = hex(paint.image.as_ref()?.hash.as_ref()?);
+            let video = *kind == T::Video;
+            let hash = hex(if video { paint.video.as_ref()?.hash.as_ref()? } else { paint.image.as_ref()?.hash.as_ref()? });
             let fit = match paint.image_scale_mode {
                 Some(M::Fit) => Fit::Fit,
                 Some(M::Stretch) => Fit::Stretch,
@@ -398,7 +399,7 @@ fn paint(paint: &model::Paint) -> Option<Paint> {
                 _ => Fit::Fill,
             };
             let size = [paint.original_image_width, paint.original_image_height].map(|side| side.unwrap_or(0) as f32);
-            Some(Paint::Image { hash, fit, matrix: matrix(paint.transform.as_ref()), opacity: opacity as f32, size })
+            Some(Paint::Image { hash, fit, matrix: matrix(paint.transform.as_ref()), opacity: opacity as f32, size, video })
         }
         _ => None,
     }

@@ -1,6 +1,7 @@
 //! Drives the viewer without a window and saves what it would show: `--ui <file> <out.png>
 //! "<steps>"`. Steps are what a person does: `click x y`, `add x y` (with ⇧),
 //! `double x y`, `drag x y x y`, `pan x y x y`, `export folder`,
+//! `hold x y file-or-address` and `drop` (as `hold`) for what is dragged in, `paste text`,
 //! `wheel dx dy`, `pinch f x y`, `move x y`, `key cmd+k`, `type words`, `shot path`. To see edits
 //! come in, `wait ms` follows what agents do meanwhile and `snap path` saves that very moment,
 //! `film folder seconds` all of them. `size w h scale` is the window's.
@@ -77,8 +78,8 @@ impl Stage {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(400) {
             self.loader.take(&mut self.viewer);
-            if self.viewer.active.is_none() {
-                // The start screen is found on another thread.
+            // The start screen is found on another thread, and what is dropped is put there by one.
+            if self.viewer.active.is_none() || !self.viewer.carries.is_empty() {
                 self.viewer.follow();
             }
             self.viewer.animate();
@@ -112,6 +113,7 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
     viewer.resized(1440.0, 900.0, 2.0);
     viewer.reader = Some(Reader::new(|| {}));
     viewer.calm = std::env::var_os("FASTPENCIL_CALM").is_some();
+    viewer.list = fastpencil_core::highlight::path();
     viewer.tail = fastpencil_core::live::folder().map(|folder| Tail::new(folder.join("live")));
     if file.as_os_str() != "-" {
         viewer.open(file);
@@ -141,6 +143,21 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
                 }
                 viewer.mouse_up();
                 viewer.space = false;
+            }
+            ("hold" | "drop", &[x, y, ..]) => {
+                let what = rest.splitn(3, ' ').nth(2).unwrap_or_default();
+                let items = crate::intake::named(&what.replace('|', "\n"));
+                // It is held over the way there, as by a hand.
+                viewer.held(items.clone(), x - 40.0, y - 20.0, Mods::default());
+                viewer.held(items.clone(), x, y, Mods::default());
+                if verb == "drop" {
+                    viewer.dropped(items, x, y, Mods::default());
+                    continue;
+                }
+            }
+            ("paste", _) => {
+                viewer.paste(crate::intake::named(&rest.replace('|', "\n")));
+                continue;
             }
             ("export", _) => viewer.export(rest.as_ref()),
             ("wheel", &[dx, dy]) => viewer.wheel(dx, dy, false),
