@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::layout::{self, Rect};
 use super::motion;
 use super::names::camel;
-use super::props::{Field, Key, Units, at, changes, keyed, replaced, value};
+use super::props::{Field, Key, Units, at, changes, is_picture, keyed, replaced, value};
 use super::shaders;
 use super::style::{self, Container, Css, Parent, Sheet, difference, px};
 use super::svg::{Drawing, drawing};
@@ -27,6 +27,8 @@ pub enum Arg {
     Flag(Content),
     Choice(String),
     Node(Box<Element>),
+    /// What a canvas shows, nothing where the use takes it away, unless the caller's own prop says.
+    Look { look: Option<shaders::Look>, prop: Option<String> },
     /// The caller's own prop, passed on.
     Pass(String),
 }
@@ -81,8 +83,10 @@ pub struct Element {
     pub tilts: bool,
     /// For a canvas: the program that paints it.
     pub shader: Option<shaders::Look>,
+    /// For a canvas: the prop that says what it shows instead.
+    pub given: Option<String>,
     /// What the code cannot say, for who reads it.
-    pub note: Option<String>,
+    pub note: Vec<String>,
 }
 
 impl Element {
@@ -97,7 +101,7 @@ impl Element {
 
     /// What the code of it and of all under it cannot say.
     pub fn notes(&self, into: &mut BTreeSet<String>) {
-        into.extend(self.note.clone());
+        into.extend(self.note.iter().cloned());
         self.below().for_each(|child| child.notes(into));
     }
 
@@ -156,7 +160,7 @@ fn holds_button(layer: &Layer) -> bool {
     layer.children.iter().any(|child| says(&child.name, &BUTTON) || holds_button(child))
 }
 
-fn image(layer: &Layer) -> Option<&str> {
+pub fn image(layer: &Layer) -> Option<&str> {
     layer.fills.iter().rev().find_map(|paint| match paint.plain() {
         Paint::Image { hash, .. } => Some(hash.as_str()),
         _ => None,
@@ -315,9 +319,15 @@ impl<'a> Lowering<'a> {
         element
     }
 
+    /// The prop that says what shader paints a layer of this component.
+    fn shader_prop(&self, key: &[String]) -> Option<&'a str> {
+        let unit = &self.units.list[self.unit];
+        unit.binding(key, Field::Shader).map(|prop| unit.props[prop].name.as_str())
+    }
+
     /// Gives an element what its layer does, and the shader that paints it.
     fn enliven(&self, layer: &Layer, element: &mut Element) {
-        shaders::add(self.sheet, layer, element);
+        shaders::add(self.sheet, layer, self.shader_prop(&self.key), element);
         motion::add(self.sheet, layer, element);
     }
 
@@ -326,7 +336,7 @@ impl<'a> Lowering<'a> {
             self.text(layer, parent)
         } else if self.units.list[self.unit].draws(&self.key, layer) {
             self.icon(layer, parent)
-        } else if image(layer).is_some() && layer.children.is_empty() && !shaders::runs(layer) {
+        } else if is_picture(layer) {
             self.picture(layer, parent)
         } else {
             self.container(layer, parent)
@@ -484,9 +494,12 @@ impl<'a> Lowering<'a> {
             .collect();
         // Masks cut their siblings; CSS has no counterpart that keeps the markup, so they go.
         children.retain(|(_, child)| !child.mask);
-        // A rectangle drawn behind everything is the container's own background.
+        // A rectangle drawn behind everything is the container's own background, unless a use may
+        // give it a shader.
+        let given = |segment: &String| self.shader_prop(&[&self.key[..], std::slice::from_ref(segment)].concat()).is_some();
         let backdrop = match children.first() {
-            Some(&(_, first)) if layer.fills.is_empty() && layer.stroke.is_none() && first.visible && covers(first, layer) => {
+            Some((segment, first)) if layer.fills.is_empty() && layer.stroke.is_none() && first.visible && covers(first, layer) && !given(segment) => {
+                let first = *first;
                 children.remove(0);
                 Some(first)
             }
@@ -664,6 +677,7 @@ impl<'a> Lowering<'a> {
             let passed = own.binding(&key, field).map(|p| &own.props[p]);
             let changed = at(&shown.root, &rest).is_none_or(|original| match field {
                 Field::Component => replaced(theirs, original),
+                Field::Shader => shaders::shown(original) != shaders::shown(theirs),
                 _ => value(original, field) != value(theirs, field),
             });
             let arg = match (field, passed) {
@@ -676,6 +690,11 @@ impl<'a> Lowering<'a> {
                     self.key = outer;
                     Arg::Node(Box::new(node))
                 }
+                (Field::Shader, passed) => match (changed, passed) {
+                    (true, passed) => Arg::Look { look: shaders::look(self.sheet, theirs), prop: passed.map(|prop| prop.name.clone()) },
+                    (false, Some(passed)) => Arg::Pass(passed.name.clone()),
+                    (false, None) => continue,
+                },
                 (_, passed) => {
                     let literal = value(theirs, field).unwrap_or_default();
                     let content = match passed {
@@ -726,7 +745,8 @@ impl<'a> Lowering<'a> {
             theirs.css.iter_mut().filter(|d| d.1 == "inline-flex").for_each(|d| "flex".clone_into(&mut d.1));
         }
         let mut changed = HashMap::new();
-        restyles((component, &theirs), (layer, &ours), &mut Vec::new(), &mut changed);
+        let mut notes = BTreeSet::new();
+        restyles((component, &theirs), (layer, &ours), &mut Vec::new(), &mut changed, &mut notes);
         (element.css, element.under) = changed.remove(&Key::new()).unwrap_or_default();
         self.restyled.extend(changed.iter().filter(|(_, (css, _))| !css.is_empty()).map(|(key, _)| (unit, key.clone())));
 
@@ -738,15 +758,22 @@ impl<'a> Lowering<'a> {
             let hosts = host_ways(layer, component, &key, &ways);
             Part { selector, css, under, hosts }
         };
-        element.note = ours.note;
+        notes.extend(ours.note);
+        for change in changes(layer, component).iter().filter(|change| change.field == Field::Shader && target.binding(&change.key, Field::Shader).is_none()) {
+            let (name, Some(shader)) = (&change.layer.name, shaders::shown(change.layer)) else { continue };
+            if !notes.iter().any(|note| note.starts_with(&format!("{name}: its shader ("))) {
+                notes.insert(format!("{name}: a copy of {} gives it a shader ({}), and no canvas fits in the drawing or picture it is there. The copy is here without it.", target.name, shader.name));
+            }
+        }
+        element.note = notes.into_iter().collect();
         element.parts = hooked.into_iter().map(part).collect();
         element
     }
 }
 
 /// What a copy declares otherwise than its component, and what the component declares, for each
-/// layer they share.
-fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key, out: &mut HashMap<Key, (Css, Css)>) {
+/// layer they share; and what the code cannot say of the copy that it does not of the component.
+fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key, out: &mut HashMap<Key, (Css, Css)>, notes: &mut BTreeSet<String>) {
     let (component, before) = theirs;
     let (copy, after) = ours;
     // An image is its element's content, and a background on any other.
@@ -758,6 +785,14 @@ fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key,
         motion::restate(&mut changed, &css);
     }
     out.insert(key.clone(), (changed, under));
+    notes.extend(after.note.iter().filter(|note| !before.note.contains(note)).cloned());
+    let canvas = |element: &Element| element.children.iter().find(|child| child.tag == "canvas").map(|canvas| canvas.css.clone());
+    if let (Some(theirs), Some(ours)) = (canvas(before), canvas(after))
+        && theirs != ours
+        && shaders::shown(copy).is_some()
+    {
+        notes.insert(format!("{}: a copy changes its border or its corners, and the canvas of its shader keeps the place it has in the component.", copy.name));
+    }
     for (segment, child) in keyed(component) {
         let Some(shown) = copy.children.iter().find(|c| c.guid == child.guid) else { continue };
         // What takes its place is passed as a prop, with styles of its own; what is hidden has none.
@@ -767,7 +802,7 @@ fn restyles(theirs: (&Layer, &Element), ours: (&Layer, &Element), key: &mut Key,
         let find = |element: &Element| element.children.iter().position(|e| e.guid == child.guid);
         let (Some(a), Some(b)) = (find(before), find(after)) else { continue };
         key.push(segment);
-        restyles((child, &before.children[a]), (shown, &after.children[b]), key, out);
+        restyles((child, &before.children[a]), (shown, &after.children[b]), key, out, notes);
         key.pop();
     }
 }

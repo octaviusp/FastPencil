@@ -50,6 +50,30 @@ pub struct View {
     pad: [f32; 2],
 }
 
+/// The points behind the page, in points of the window. The layout is the shader's.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Lattice {
+    pub size: [f32; 2],
+    /// Where one of them is, within the first 24.
+    pub origin: [f32; 2],
+    /// Where a hand has just worked, and its color; one that is not there has no alpha.
+    pub hand: [f32; 2],
+    /// How many there are in a row, and in all rows.
+    across: [f32; 2],
+    pub agent: [f32; 4],
+    pub scale: f32,
+    pub time: f32,
+    pub light: f32,
+}
+
+impl Lattice {
+    pub fn new(size: (f64, f64), origin: [f32; 2], scale: f64, time: f32) -> Self {
+        let size = [size.0 as f32, size.1 as f32];
+        Self { size, origin, hand: [0.0; 2], across: size.map(|side| (side / 24.0).ceil() + 1.0), agent: [0.0; 4], scale: scale as f32, time, light: 0.0 }
+    }
+}
+
 impl View {
     pub fn new(camera: Camera, (width, height): (f64, f64), time: f32) -> Self {
         Self {
@@ -76,6 +100,9 @@ pub struct Gpu {
     pub pipeline: Pipeline,
     /// The same, for what sees what is under it.
     pub blend: Pipeline,
+    /// For the interface, which blends too and has signals of its own.
+    interface: Pipeline,
+    lattice: Pipeline,
     pub blur: Pipeline,
     /// Shown for an image until it is decoded.
     blank: Texture,
@@ -157,7 +184,14 @@ impl Gpu {
         let library = device.newLibraryWithSource_options_error(&source, None).map_err(|error| error.to_string())?;
         let function = |name| library.newFunctionWithName(&NSString::from_str(name)).ok_or("the shader lacks a function");
         let vertex = function("draw_vertex")?;
-        let (usual, blend) = (pipeline(&device, &vertex, &library, false)?, pipeline(&device, &vertex, &library, true)?);
+        let made = |draws| pipeline(&device, &vertex, &library, draws);
+        // Side by side: the first frame waits for them.
+        let (usual, blend, interface) = std::thread::scope(|threads| {
+            let others = [Draws::Blended, Draws::Interface].map(|draws| threads.spawn(move || made(draws)));
+            let usual = made(Draws::Over);
+            let [blend, interface] = others.map(|thread| thread.join().unwrap_or_else(|_| Err("a pipeline was not made".into())));
+            Ok::<_, String>((usual?, blend?, interface?))
+        })?;
         let descriptor = MTLRenderPipelineDescriptor::new();
         descriptor.setVertexFunction(Some(&*function("blur_vertex")?));
         descriptor.setFragmentFunction(Some(&*function("blur_fragment")?));
@@ -167,7 +201,12 @@ impl Gpu {
         let blank = texture(&device, 1, 1, false, MTLTextureUsage::ShaderRead, MTLStorageMode::Shared)?;
         fill(&blank, 1, 1, &[60, 58, 58, 255]);
         let rest = held(&device, &[Pose::REST]).ok_or("out of graphics memory")?;
-        Ok(Self { device, queue, vertex, pipeline: usual, blend, blur, blank, rest, emoji: RefCell::default(), stage: Stage::default() })
+        descriptor.setVertexFunction(Some(&*function("lattice_vertex")?));
+        descriptor.setFragmentFunction(Some(&*function("lattice_fragment")?));
+        // SAFETY: as above.
+        lay_over(&*unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) });
+        let lattice = device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(|error| error.to_string())?;
+        Ok(Self { device, queue, vertex, pipeline: usual, blend, interface, lattice, blur, blank, rest, emoji: RefCell::default(), stage: Stage::default() })
     }
 
     fn buffer<T>(&self, items: &[T]) -> Option<Buffer> {
@@ -309,10 +348,26 @@ impl Gpu {
         }
     }
 
-    /// Draws a scene that needs no more than one pass onto a target `width` by `height` pixels.
-    pub fn draw(&self, encoder: &Encoder, scene: &Upload, camera: Camera, width: f64, height: f64) {
-        if self.bind(encoder, scene, &self.rest, &View::new(camera, (width, height), 0.0)).is_some() {
+    /// Draws a scene of the interface onto a target `width` by `height` pixels, at a time of its
+    /// signals.
+    pub fn draw(&self, encoder: &Encoder, scene: &Upload, camera: Camera, (width, height): (f64, f64), time: f32) {
+        if self.bind(encoder, scene, &self.rest, &View::new(camera, (width, height), time)).is_some() {
+            encoder.setRenderPipelineState(&self.interface);
             self.instances(encoder, scene, 0..usize::MAX);
+        }
+    }
+
+    /// Draws the points behind the page.
+    pub fn draw_lattice(&self, encoder: &Encoder, lattice: &Lattice) {
+        let (bytes, size) = (NonNull::from(lattice).cast(), size_of::<Lattice>());
+        encoder.setRenderPipelineState(&self.lattice);
+        // SAFETY: the bytes are a `Lattice`, which is what both functions take there; the rest are
+        // counts.
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(bytes, size, 0);
+            encoder.setFragmentBytes_length_atIndex(bytes, size, 0);
+            let count = (lattice.across[0] * lattice.across[1]) as usize;
+            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, count);
         }
     }
 }
@@ -341,11 +396,32 @@ fn held<T>(device: &Device, items: &[T]) -> Option<Buffer> {
     }
 }
 
-/// What draws primitives: it covers what is under them or, with `blends`, reads it to blend.
-pub fn pipeline(device: &Device, vertex: &ProtocolObject<dyn MTLFunction>, library: &ProtocolObject<dyn MTLLibrary>, blends: bool) -> Result<Pipeline, String> {
+/// What a pipeline draws: what covers what is under it, what reads that to blend with it, or the
+/// interface.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Draws {
+    Over,
+    Blended,
+    Interface,
+}
+
+/// Colors that carry their alpha, one over the other.
+fn lay_over(target: &MTLRenderPipelineColorAttachmentDescriptor) {
+    target.setBlendingEnabled(true);
+    target.setSourceRGBBlendFactor(MTLBlendFactor::One);
+    target.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+    target.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    target.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+}
+
+/// The program that draws primitives, for one use.
+pub fn pipeline(device: &Device, vertex: &ProtocolObject<dyn MTLFunction>, library: &ProtocolObject<dyn MTLLibrary>, draws: Draws) -> Result<Pipeline, String> {
     let constants = MTLFunctionConstantValues::new();
-    // SAFETY: the constant at 0 is a bool, and is read before this returns.
-    unsafe { constants.setConstantValue_type_atIndex(NonNull::from(&blends).cast(), MTLDataType::Bool, 0) };
+    let blends = draws != Draws::Over;
+    for (at, value) in [blends, draws == Draws::Interface].iter().enumerate() {
+        // SAFETY: the constants are bools, and are read before this returns.
+        unsafe { constants.setConstantValue_type_atIndex(NonNull::from(value).cast(), MTLDataType::Bool, at) };
+    }
     let fragment = library.newFunctionWithName_constantValues_error(&NSString::from_str("draw_fragment"), &constants).map_err(|error| error.to_string())?;
     let descriptor = MTLRenderPipelineDescriptor::new();
     descriptor.setVertexFunction(Some(vertex));
@@ -354,11 +430,7 @@ pub fn pipeline(device: &Device, vertex: &ProtocolObject<dyn MTLFunction>, libra
     let target = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
     target.setPixelFormat(FORMAT);
     if !blends {
-        target.setBlendingEnabled(true);
-        target.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        target.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        target.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        target.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        lay_over(&target);
     }
     device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(|error| error.to_string())
 }
@@ -423,7 +495,7 @@ mod tests {
         for turn in 0..400 {
             let commands = gpu.queue.commandBuffer().unwrap();
             let encoder = gpu.begin(&commands, &target, [0.0; 4]).unwrap();
-            gpu.draw(&encoder, &upload, Camera { x: 0.0, y: 0.0, zoom: 2.0 }, 2048.0, 2048.0);
+            gpu.draw(&encoder, &upload, Camera { x: 0.0, y: 0.0, zoom: 2.0 }, (2048.0, 2048.0), 0.0);
             encoder.endEncoding();
             commands.commit();
             frames.push_back(commands);

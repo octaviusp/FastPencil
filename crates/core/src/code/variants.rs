@@ -145,6 +145,9 @@ fn signature(element: &Element, out: &mut String) {
     if let Some(shader) = &element.shader {
         let _ = write!(out, "{shader:?}");
     }
+    if let Some(given) = &element.given {
+        let _ = write!(out, "{given}");
+    }
     if let Some(drawing) = &element.drawing {
         out.extend(drawing.paths.iter().map(String::as_str));
     }

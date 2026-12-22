@@ -32,12 +32,14 @@ pub struct Palette {
     pub at: usize,
     pub hint: &'static str,
     pub query: String,
+    /// Where the next letter goes, in letters of the query as UTF-16 counts them.
+    pub at_letter: usize,
     /// Whether a name nothing has can become a workspace.
     makes: bool,
 }
 
 /// Rows on screen at once.
-pub const ROWS: usize = 9;
+pub const ROWS: usize = 8;
 const MOST: usize = 60;
 
 fn choice(title: impl Into<String>, detail: impl Into<String>, icon: Icon, action: Action) -> Choice {
@@ -54,13 +56,14 @@ impl Palette {
             Scope::Components => "Go to a component",
             Scope::Workspace => "Name the new workspace",
         };
-        let mut palette = Self { all: choices(viewer, scope), shown: Vec::new(), at: 0, hint, query: String::new(), makes: matches!(scope, Scope::All | Scope::Workspace) };
+        let mut palette = Self { all: choices(viewer, scope), shown: Vec::new(), at: 0, hint, query: String::new(), at_letter: 0, makes: matches!(scope, Scope::All | Scope::Workspace) };
         palette.filter("");
         palette
     }
 
     pub fn filter(&mut self, query: &str) {
         query.clone_into(&mut self.query);
+        self.at_letter = query.encode_utf16().count();
         let query = fold(query.trim());
         let words: Vec<&str> = query.split_whitespace().collect();
         let mut found: Vec<(usize, usize)> = Vec::new();
@@ -93,6 +96,20 @@ impl Palette {
         match trouble(self.query.trim()) {
             Some(why) if self.all.is_empty() => why,
             _ => "Nothing by that name",
+        }
+    }
+
+    /// How far into the query the next letter goes, as `wide` measures a text.
+    pub fn caret(&self, wide: impl FnOnce(&str) -> f32) -> f32 {
+        let units: Vec<u16> = self.query.encode_utf16().take(self.at_letter).collect();
+        wide(&String::from_utf16_lossy(&units))
+    }
+
+    /// The layer the chosen row is about, if it is one.
+    pub fn found(&self) -> Option<u64> {
+        match self.all[*self.shown.get(self.at)?].action {
+            Action::Reveal(guid) => Some(guid),
+            _ => None,
         }
     }
 
@@ -139,7 +156,7 @@ fn choices(viewer: &Viewer, scope: Scope) -> Vec<Choice> {
                     _ => format!("{} agents at work", names.len()),
                 }
             };
-            list.extend(doc.pages.iter().map(|(at, name)| choice(name.as_str(), detail(*at), Icon::Layers, Action::Page(*at))));
+            list.extend(doc.pages.iter().map(|(at, name)| choice(name.as_str(), detail(*at), Icon::Pages, Action::Page(*at))));
         }
         if scope != Scope::Pages {
             let detail = |uses: usize| if uses == 1 { "1 use".to_owned() } else { format!("{uses} uses") };

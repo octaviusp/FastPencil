@@ -44,9 +44,12 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
 | `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | What the person does by hand: things dropped and pasted, and layers moved. A layer in the hand has a pose of its own (`Doc::lift`) and the file is written once, when it is let go |
 | `crates/app/src/play.rs` | GIFs and videos that play while in view, each on a thread of its own |
+| `crates/app/src/work.rs` | The agents on the canvas: marks, the front that uncovers a layer, tags and cursors |
+| `crates/app/src/start.rs`, `hero.rs`, `hero.metal` | The start screen, and its pencil and land: compiled when first shown, let go of off that screen, at rest after 2 s |
 | `crates/app/src/home.rs`, `thumbs.rs` | The designs of the start screen, and their pictures, drawn on a thread of their own |
 | `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |
 | `fixtures` | Designs the tests run on |
+| `docs` | The web page, served by GitHub Pages from `main`. `assets/icon.svg` is the icon; `FastPencil.icns` and `docs/favicon.svg` follow it |
 | `scripts` | `install.sh` for a person, `bundle.sh` makes the app, `bench.py` compares with OpenPencil |
 
 ## Invariants
@@ -81,6 +84,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
   stops the GPU is let go of and the page goes on without it.
 - Effects are kept as they were written, in plugin data of the layer, beside what other editors read of them: a file
   still opens in OpenPencil.
+- White is the person, color is an agent, and each agent has marks of its own (dots, lines, cells, rings), so that who draws
+  is seen without reading. What still shows marks is not drawn yet. The signal lime means that something is live.
 - No AI or telemetry in the app or the CLI. The network is used only for an address given in `src=` or pasted.
 
 ## Checks

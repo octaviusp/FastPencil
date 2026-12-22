@@ -58,14 +58,25 @@ define_class!(
         #[unsafe(method(textDidChange:))]
         fn text_changed(&self, _: &NSNotification) {
             if let Some(text) = self.ivars().text.get() {
-                let value = text.string().to_string();
-                self.with(|viewer| viewer.typed(&value));
+                let (value, letter) = (text.string().to_string(), next_letter(text));
+                self.with(|viewer| {
+                    viewer.typed(&value);
+                    viewer.typing_at(letter);
+                });
             }
         }
     }
 
     // SAFETY: as above.
     unsafe impl NSTextViewDelegate for View {
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn letter_changed(&self, _: &NSNotification) {
+            if let Some(text) = self.ivars().text.get() {
+                let letter = next_letter(text);
+                self.with(|viewer| viewer.typing_at(letter));
+            }
+        }
+
         #[unsafe(method(textView:doCommandBySelector:))]
         fn text_command(&self, _: &NSTextView, command: Sel) -> bool {
             self.commanded(command)
@@ -267,6 +278,12 @@ fn offered(board: &NSPasteboard) -> Vec<Item> {
             _ => address.map(|address| vec![vec![address]]).unwrap_or_default(),
         },
     }
+}
+
+/// Where the next letter goes in a text.
+fn next_letter(text: &NSTextView) -> usize {
+    let picked = NSTextInputClient::selectedRange(text);
+    picked.location + picked.length
 }
 
 const SPACE: u16 = 49;
@@ -522,11 +539,12 @@ impl View {
             if let Some(container) = unsafe { text.textContainer() } {
                 container.setLineFragmentPadding(0.0);
             }
-            let font = Font::system(15.0, false);
+            let font = Font::system(18.0, false);
             // SAFETY: a CTFont is an NSFont: the two are toll-free bridged.
             text.setFont(Some(unsafe { &*(font.address() as *const NSFont) }));
-            text.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.95)));
-            text.setInsertionPointColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.29, 0.55, 1.0, 1.0)));
+            // The search draws the letters and the place of the next one itself.
+            text.setTextColor(Some(&NSColor::clearColor()));
+            text.setInsertionPointColor(Some(&NSColor::clearColor()));
             text.setDelegate(Some(ProtocolObject::from_ref(self)));
             text
         })
@@ -724,7 +742,8 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitle(&NSString::from_str("FastPencil"));
     window.setMinSize(NSSize { width: 760.0, height: 480.0 });
-    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.102, 1.0)));
+    let [red, green, blue, alpha] = crate::ui::GROUND.map(f64::from);
+    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, alpha)));
     // SAFETY: the name is AppKit's own.
     window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
     // An empty toolbar makes the title bar as tall as ours, which centers the traffic lights.

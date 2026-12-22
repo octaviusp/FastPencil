@@ -214,7 +214,7 @@ impl<'a> Sheet<'a> {
         let commands = gpu.queue.commandBuffer().ok_or("Metal gave no command buffer")?;
         let camera = Camera { x: -rect.x0 * zoom, y: -rect.y0 * zoom, zoom };
         let moment = Moment { poses: &self.poses, time: self.time };
-        let encoder = gpu.page(&commands, &target, clear, &self.upload, &moment, spans, camera, (width, height)).ok_or("Metal gave no encoder")?;
+        let encoder = gpu.page(&commands, &target, clear, &|_| {}, &self.upload, &moment, spans, camera, (width, height)).ok_or("Metal gave no encoder")?;
         encoder.endEncoding();
         commands.commit();
         commands.waitUntilCompleted();

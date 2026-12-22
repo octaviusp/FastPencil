@@ -1,10 +1,14 @@
-<p align="center"><img src="assets/banner.png" alt="FastPencil" width="100%"></p>
+<p align="center"><img src="assets/banner.png" alt="FastPencil: the design app your agents draw in" width="100%"></p>
 
-FastPencil is a design tool for agents: they design in `.fig` files from the command line, and you watch them work, live, on an infinite canvas.
+**Free, open-source, blazingly fast, agentic-first, parallelizable design app for Mac.** Your agents design in `.fig` files from the command line, as many at once as you like. You watch every layer land, live, on an infinite canvas.
 
-![A lead makes a kit of components, then four agents design a screen each at the same time](assets/demo.gif)
+[![Four agents draw FastPencil's own landing page in FastPencil](assets/promo.gif)](https://octaviusp.github.io/FastPencil/#parallel)
 
-*A kit and four screens. The edits are an agent's own, replayed by five at once and without the pauses to think.*
+*FastPencil designing itself: four AI agents drew the design of [its web page](https://octaviusp.github.io/FastPencil/) at the same time, in 1 min 41 s. Recorded live and sped up, with the real time on the clock. [Watch it with sound](https://octaviusp.github.io/FastPencil/#parallel).*
+
+```bash
+git clone --depth 1 https://github.com/octaviusp/FastPencil ~/.fastpencil && ~/.fastpencil/scripts/install.sh
+```
 
 ## Send this prompt to your agent
 
@@ -42,14 +46,14 @@ The file is all they share. Agents change it through the CLI, and so does the ap
 
 ## In the window
 
-- **Watch.** Each agent has an artist's name, a color and a cursor that goes to the layers it changes. An edit is drawn layer by layer, with its lines, names and sizes, even when the agent sent a whole screen at once. A light runs around its screen while it works, and turns into a check when it is done. **Follow** keeps the work in view, and goes close when one agent works alone. With Reduce Motion on in macOS, nothing moves.
-- **Start.** The start screen shows every design of your workspaces, which are named folders, as it looks now. A light runs around those an agent is working on, with who it is and what it does. `⌘N` or **New canvas** makes an empty one, ready for your agent.
+- **Watch.** White is you, color is an agent. Each has an artist's name, a color, and marks of its own: dots, lines, cells or rings. A layer lands as its agent's marks and turns into the drawing, so you see who draws and how far it is without reading. An edit is drawn layer by layer, even when the agent sent a whole screen at once. **Follow** keeps the work in view, and goes close when one agent works alone. With Reduce Motion on in macOS, nothing moves.
+- **Start.** The start screen shows every design of your workspaces, which are named folders, as it looks now. The one an agent is working on comes first, with a bright edge, who it is and what it does. `↵` goes on with the one in the headline; `⌘N` or **New canvas** makes an empty one, ready for your agent.
 - **Move.** Scroll or pinch, or hold the space bar and drag. `⇧1` fits everything, `⇧2` what you picked.
 - **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`).
 - **Pick.** Click a screen, and double-click to go inside it. `⇧` click or drag a box for several; `⌘A` picks all.
 - **Move.** Drag what is picked, by any of it or by its name, and all of it goes along. `esc` puts it back while you hold it, `⌘Z` after. What auto layout places stays, and says so.
 - **Drop and paste.** Drag pictures, GIFs and videos onto the canvas, or paste them, a file or the address of one with `⌘V`. You see where each will go before you let go: in a frame, or as the fill of a shape (`⌥` puts it on top instead). GIFs and videos play in place, muted. `⌘Z` takes back the last thing you did.
-- **Highlight.** `H`, or **Highlight** under what you picked, marks up to 100 layers for your agent, with a light running around each. Then say "round the corners of what I highlighted": no names of pages or layers needed.
+- **Highlight.** `H`, or **Highlight** under what you picked, marks up to 100 layers for your agent, as a marker pen would. Then say "round the corners of what I highlighted": no names of pages or layers needed.
 - **Play.** Designs are alive: shaders and loops move, and what you point at or press answers as it will in the product. `P` plays a screen alone, from its entrance; `P` again replays it, `Esc` goes back.
 - **Take it.** `⌘C` copies a PNG, `⌥⌘C` its React code, and `⇧⌘C` a reference that tells an agent which layer you mean. `⌘E` exports a PNG of each thing you picked.
 
@@ -90,16 +94,29 @@ This makes an area for each agent and prints the line to start it with. An agent
 
 ## Numbers
 
-One MacBook with an M5 Pro, against OpenPencil 0.17.0:
+One MacBook with an M5 Pro, medians:
 
-| | FastPencil | OpenPencil |
-|---|---|---|
-| List the components of a file | 4.8 ms, 6 MB | 654 ms, 304 MB |
-| Edit and save | 9.5 ms, 16 MB | 974 ms, 384 MB |
-| Frames a second while moving | 120 | 60, the limit of its web view |
-| Memory of the window while moving | 243 to 262 MB | 1065 to 1190 MB |
+| | FastPencil | OpenPencil 0.17.0 | |
+|---|---|---|---|
+| Draw 1,000 layers and save | 62 ms | 950 ms | x15 |
+| Change one of them and save | 7.3 ms, 11 MB | 729 ms, 362 MB | x100 |
+| List the components of a file | 4.8 ms, 6 MB | 654 ms, 304 MB | x137 |
+| Frames a second while moving | 120 | 60, the limit of its web view | x2 |
+| Memory of the window while moving | 243 to 262 MB | 1065 to 1190 MB | x4 |
 
-The window's numbers are one run a file. With six agents editing a page of 2,900 layers, panning it kept 117.7 fps. Method and limits: [BENCHMARKS.md](BENCHMARKS.md).
+And what you get, next to [pen.dev](https://www.pen.dev/pricing) too, on 2026-12-22:
+
+| | FastPencil | OpenPencil | pen.dev |
+|---|---|---|---|
+| Price | Free | Free | Free, or from $16 a month |
+| Source | Open, MIT | Open, MIT | Closed |
+| Days you can design with agents | All | All | 5 a month, all from $16 |
+| Agents at once | No set limit | Not stated | 1, 3 or 6, by plan |
+| App on disk | 14 MB | 28 MB | 1.2 GB |
+| Runs on | Mac, Apple silicon | Mac, Windows, Linux, web | Mac, Windows, Linux |
+| Vector paths | No | Yes | Yes |
+
+We did not time pen.dev. Method, spread and limits: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Skills
 

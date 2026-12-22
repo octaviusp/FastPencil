@@ -40,6 +40,24 @@ Four real subagents (Claude Sonnet, medium effort) designed a navbar, a sidebar,
 sign-in screen in one file at once. The slowest took 72 s; their times add up to 241 s, so x3.3. One
 run, and the time is the model's: the CLI answers in milliseconds.
 
+### 1,000 layers
+
+`python3 -I scripts/bench.py cards`: 200 cards of five layers, three of them text, drawn in an empty design and
+saved. On 2026-12-22, load 2, a whole process each time, eight runs of each in turns:
+
+| | FastPencil | OpenPencil CLI 0.17.0 | |
+|---|---|---|---|
+| Draw 1,000 layers and save | 61.9 ms [60.9–69.8] | 950 ms [937–972] | x15 |
+| Change one of them and save | 7.3 ms [7.1–8.6] | 729 ms [719–746] | x100 |
+| Memory of that change | 11 MB | 362 MB | x32 |
+
+Drawing is where FastPencil gains least: it lays out every text, and reads and checks a script of 1,000 lines.
+
+**pen.dev was not timed.** Its free plan gives 5 days a month of designing with an agent, and ours were used up, so
+its tools answered with that and nothing was drawn. What we do compare can be checked: its app 2.0.5 takes 1.2 GB on
+disk, OpenPencil's 0.18.0 takes 28 MB and FastPencil 14 MB; and its [prices and limits](https://www.pen.dev/pricing), read
+that day.
+
 ## Window
 
 The same path in both, 1440 × 900 points at 2x: one second of panning, one of zooming, for seven

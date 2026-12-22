@@ -220,6 +220,11 @@ impl Doc {
         self.life.held = (lift.nodes.clone(), by);
     }
 
+    /// What is in the hand, and how far it went.
+    pub fn held(&self) -> Option<(&[u32], Vec2)> {
+        self.lift.as_ref().map(|lift| (&lift.nodes[..], lift.by))
+    }
+
     /// Lets go of what is in the hand, there; what moved, to be written.
     pub fn set_down(&mut self, gpu: &Gpu) -> Vec<Shift> {
         let Some(Lift { nodes, by }) = self.lift.take() else { return Vec::new() };

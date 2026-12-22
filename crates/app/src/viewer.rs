@@ -17,6 +17,7 @@ use crate::doc::{Doc, Read, bounds};
 use crate::carry::Carry;
 use crate::life::Touch;
 use crate::gpu::{Camera, Gpu};
+use crate::hero::{self, Drift};
 use crate::home::{self, Project};
 use crate::intake::{self, Intake};
 use crate::palette::{Palette, Scope};
@@ -201,6 +202,8 @@ pub struct Viewer {
     /// Something on the page goes on by itself.
     alive: bool,
     glide: Option<(Camera, Camera, Instant, Duration)>,
+    /// The time of the start screen's picture.
+    pub drift: Drift,
     /// The view went close to what is being drawn, and goes back when that is over.
     close_up: bool,
 }
@@ -283,6 +286,7 @@ impl Viewer {
             playing: None,
             alive: false,
             glide: None,
+            drift: Drift::default(),
             close_up: false,
         }
     }
@@ -420,9 +424,33 @@ impl Viewer {
             }
         }
         let alive = self.live();
-        let working = alive || self.told_how() || self.coming() || self.lit() || self.glows() || carried;
+        let drifts = self.drifts();
+        let working = alive || drifts || self.told_how() || self.coming() || self.lit() || self.glows() || carried;
         self.stale |= working;
         self.glide.is_some() || working
+    }
+
+    /// Moves the picture of the start screen; whether it goes on.
+    fn drifts(&mut self) -> bool {
+        if self.active.is_some() || self.palette.is_some() || self.calm {
+            return false;
+        }
+        let free = self.mouse.1 > BAR && hit(&self.hits, self.mouse).is_none() && self.scroll == 0.0;
+        let works = self.lit();
+        self.drift.step(works, free && hero::covers(self.size, self.mouse))
+    }
+
+    /// What the signals of the interface are timed by.
+    pub fn time(&self) -> f32 {
+        if self.active.is_none() { self.drift.time } else { self.began.elapsed().as_secs_f32() }
+    }
+
+    /// Where an agent's hand on this page has just worked, and its color.
+    pub fn hand_at(&self) -> Option<(Point, fastpencil_core::page::Rgba)> {
+        let doc = self.doc()?;
+        let agent = self.here().filter(|agent| agent.busy()).max_by_key(|agent| agent.seen)?;
+        let place = |guid: u64| doc.place(guid).map(|node| bounds(&doc.page, node).center());
+        Some((agent.at_layer().or(agent.board).and_then(place)?, agent.color()))
     }
 
     /// Brings the page to this moment; whether some of it goes on.
@@ -503,9 +531,9 @@ impl Viewer {
     }
 
     /// Who is about to draw on the empty page shown, as far as anyone can tell.
-    pub fn arriving(&self) -> Option<&Agent> {
+    pub fn arriving(&self) -> Option<(usize, &Agent)> {
         let doc = self.doc().filter(|doc| doc.whole().is_none())?;
-        self.crew.iter().filter(|agent| agent.file == doc.path && agent.busy()).max_by_key(|agent| agent.seen)
+        self.crew.iter().enumerate().filter(|(_, agent)| agent.file == doc.path && agent.busy()).max_by_key(|(_, agent)| agent.seen)
     }
 
     /// The person takes the view, where there is something to look at.
@@ -517,7 +545,7 @@ impl Viewer {
     /// half for the lights alone.
     pub fn pace(&self) -> f32 {
         let moving = self.doc().is_some_and(|doc| doc.life.busy) || self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming() || !self.carries.is_empty();
-        if moving || !(self.alive || self.lit() || self.glows()) { 120.0 } else { 60.0 }
+        if moving || !(self.alive || self.lit() || self.glows() || self.active.is_none()) { 120.0 } else { 60.0 }
     }
 
     /// What to tell the changes of: the files in tabs and, on the start screen, all it shows.
@@ -656,6 +684,7 @@ impl Viewer {
             Action::Nothing => {}
             Action::Home => {
                 self.active = None;
+                self.drift.rest();
                 self.look();
             }
             Action::Tab(at) => self.show_tab(at),
@@ -1253,8 +1282,8 @@ impl Viewer {
 
     /// Where the search field's text goes.
     pub fn palette_input(&self) -> Box4 {
-        let x = (self.size.0 as f32 - 560.0) / 2.0;
-        [x + 44.0, 118.0, x + 540.0, 142.0]
+        let x = ((self.size.0 as f32 - 580.0) / 2.0).round();
+        [x + 48.0, 103.0, x + 560.0, 125.0]
     }
 
     /// Does what the chosen row of the search says.
@@ -1269,6 +1298,14 @@ impl Viewer {
     pub fn typed(&mut self, value: &str) {
         if let Some(palette) = &mut self.palette {
             palette.filter(value);
+            self.refresh();
+        }
+    }
+
+    /// The place in it where the next letter goes did.
+    pub fn typing_at(&mut self, letter: usize) {
+        if let Some(palette) = self.palette.as_mut().filter(|palette| palette.at_letter != letter) {
+            palette.at_letter = letter;
             self.refresh();
         }
     }
@@ -1470,6 +1507,11 @@ impl Viewer {
             (Key::Char('h' | 'H'), false) => Action::Highlight,
             (Key::Char('/'), _) => Action::Find(Scope::All),
             (Key::Char('!'), _) => Action::ZoomFit,
+            // On the start screen it opens what that is about.
+            (Key::Enter, _) if self.active.is_none() => match crate::start::now(self).about {
+                Some(file) => Action::Open(file),
+                None => return false,
+            },
             (Key::Char('@'), _) | (Key::Enter, _) => Action::ZoomSelection,
             (Key::Escape, _) => {
                 self.select(None);

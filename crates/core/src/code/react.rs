@@ -6,6 +6,7 @@ use super::cascade::Look;
 use super::element::{Arg, Content, Element};
 use super::names::quoted;
 use super::props::Field;
+use super::shaders;
 use super::variants::{Branch, Choice, Rendered, all_states};
 use crate::components::Axis;
 
@@ -67,6 +68,12 @@ impl Writer<'_> {
         }
     }
 
+    /// What a canvas shows, as an object.
+    fn look(&mut self, look: &shaders::Look) -> String {
+        self.shaders.insert(look.program.clone());
+        look.object()
+    }
+
     fn argument(&mut self, name: &str, arg: &Arg, unit: usize, depth: usize) -> String {
         match arg {
             Arg::Text(Content::Literal(text)) => attribute(name, text),
@@ -88,6 +95,12 @@ impl Writer<'_> {
                 if boolean { format!("{name}={{{value}}}") } else { attribute(name, &value) }
             }
             Arg::Node(element) => format!("{name}={{\n{}{}}}", self.tag(element, depth + 2, None), "  ".repeat(depth + 1)),
+            Arg::Look { look, prop } => {
+                let look = look.as_ref().map_or_else(|| "false".to_owned(), |look| self.look(look));
+                self.used.extend(prop.clone());
+                let passed = prop.as_ref().map_or_else(String::new, |prop| format!("{prop} ?? "));
+                format!("{name}={{{passed}{look}}}")
+            }
             Arg::Pass(prop) => {
                 self.used.insert(prop.clone());
                 format!("{name}={{{prop}}}")
@@ -104,7 +117,7 @@ impl Writer<'_> {
                 attributes.extend(call.args.iter().map(|(arg, value)| self.argument(arg, value, call.unit, depth)));
                 name
             }
-            None if element.shader.is_some() => "Shader".to_owned(),
+            None if element.tag == "canvas" => "Shader".to_owned(),
             None => element.tag.to_owned(),
         };
         // What the element's class is, as an expression and as an attribute.
@@ -124,9 +137,17 @@ impl Writer<'_> {
             (None, Some((_, attribute))) => attributes.push(attribute),
             (None, None) => {}
         }
-        if let Some(shader) = &element.shader {
-            self.shaders.extend(["Shader".to_owned(), shader.program.clone()]);
-            attributes.extend(shader.attributes());
+        if element.tag == "canvas" {
+            self.shaders.insert("Shader".to_owned());
+        }
+        match (&element.given, &element.shader) {
+            (Some(prop), Some(shader)) => attributes.push(format!("{{...({prop} ?? {})}}", self.look(shader))),
+            (Some(prop), None) => attributes.push(format!("{{...{prop}}}")),
+            (None, Some(shader)) => {
+                self.shaders.insert(shader.program.clone());
+                attributes.extend(shader.attributes());
+            }
+            (None, None) => {}
         }
         if element.tilts && element.call.is_none() {
             self.tilts = true;
@@ -246,6 +267,12 @@ impl Writer<'_> {
             self.used.insert((*slot).clone());
         });
         let condition = element.when.as_ref().inspect(|when| self.name(when)).map(flag);
+        // A use may take the shader away, or be the only one that has any.
+        let condition = condition.or_else(|| {
+            let prop = element.given.as_ref()?;
+            self.used.insert(prop.clone());
+            Some(if element.shader.is_some() { format!("{prop} !== false") } else { prop.clone() })
+        });
         match (condition, slot) {
             (None, None) => self.tag(element, depth, None),
             (None, Some(slot)) => format!("{indent}{{{slot} ?? (\n{body}{indent})}}\n"),
@@ -318,6 +345,7 @@ fn props(unit: &Rendered, used: &BTreeSet<String>) -> Props {
             Field::Text => ("string", prop.default.as_deref().map(quoted)),
             Field::Visible => ("boolean", prop.default.clone()),
             Field::Component => ("ReactNode", None),
+            Field::Shader => ("Look | false", None),
         };
         declare(&prop.name, ty.into(), default, read);
     }
@@ -348,6 +376,9 @@ pub fn module(units: &[Rendered], at: usize, look: Option<&Look>) -> String {
     // Components first, so their style sheets load before this one and placement here wins.
     for import in writer.imports.iter().filter(|name| **name != unit.name) {
         out.push_str(&format!("import {{ {import} }} from './{import}'\n"));
+    }
+    if unit.props.iter().any(|prop| prop.field == Field::Shader) {
+        writer.shaders.insert("type Look".into());
     }
     if !writer.shaders.is_empty() {
         out.push_str(&format!("import {{ {} }} from './shader'\n", writer.shaders.iter().cloned().collect::<Vec<_>>().join(", ")));

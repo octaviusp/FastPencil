@@ -334,7 +334,7 @@ fn plain_color(fills: &[Fill]) -> Option<Rgba> {
 impl<'a> Mover<'a> {
     fn new(sheet: &'a Sheet, layer: &'a Layer, element: &mut Element) -> Self {
         let rest = std::mem::take(&mut element.css);
-        let layered = held(&rest, "background").is_some_and(|value| value.contains("gradient(") || value.contains("url(")) || element.children.iter().any(|child| child.shader.is_some());
+        let layered = held(&rest, "background").is_some_and(|value| value.contains("gradient(") || value.contains("url(")) || element.children.iter().any(|child| child.tag == "canvas");
         let ground = match element.tag {
             "svg" if element.drawing.as_ref().is_some_and(|drawing| drawing.color.is_some()) => Ground::Ink,
             "svg" | "img" | "video" => Ground::None,

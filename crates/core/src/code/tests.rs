@@ -433,3 +433,132 @@ fn a_shader_over_the_pixels_of_a_layer_is_a_note_and_one_over_what_is_behind_a_b
     assert!(page.contains("<!-- a - -> b */: its shader"), "{page}");
     assert!(boxed("shader=aurora", Language::Html).notes.is_empty());
 }
+
+/// A race with a canvas in it, a button that is one, and a card that holds both.
+const PAINTED: &str = "token hot #C8FF00; token cold #334155
+    new frame Race in \"Page 1\" w=200 h=60 fill=#111111; new rect Lane in Race x=10 y=10 w=100 h=20 radius=4 shader=\"plasma $hot scale=5\"; new rect Bare in Race x=10 y=35 w=100 h=20 fill=#222222; component Race
+    new frame Knob in \"Page 1\" y=200 w=40 h=40 shader=\"waves $hot\"; component Knob
+    new frame Card in \"Page 1\" y=400 w=300 h=200; use Race in Card x=10 y=10; use Knob in Card x=10 y=100; component Card
+    new frame Board in \"Page 1\" x=600 w=900 h=900;";
+
+/// What each canvas of a page shows, in order.
+fn canvases(page: &str) -> Vec<String> {
+    page.split("data-shader=\"").skip(1).map(|rest| rest.split_once('"').unwrap().0.replace("&quot;", "\"")).collect()
+}
+
+#[test]
+fn a_copy_changes_the_numbers_the_colors_or_the_program_of_a_shader() {
+    let script = format!(
+        "{PAINTED} use Race in Board name=Same; use Race in Board y=100 name=Numbers; use Race in Board y=200 name=Colors; use Race in Board y=300 name=Program; use Knob in Board y=400 name=Own
+        set Numbers/Lane shader=\"plasma $hot scale=9\"; set Colors/Lane shader=\"plasma $cold scale=5\"; set Program/Lane shader=\"waves $cold speed=0.5\"; set Own shader=\"waves $cold\""
+    );
+    let html = generate_script(&script, &["Board"], Language::Html);
+    let page = read(&html, "Board.html");
+    let plasma = |color: &str, scale: u32| format!("{{\"program\":\"plasma\",\"colors\":[\"var(--{color})\"],\"numbers\":{{\"scale\":{scale}}}}}");
+    let expected = [
+        plasma("hot", 5),
+        plasma("hot", 9),
+        plasma("cold", 5),
+        "{\"program\":\"waves\",\"colors\":[\"var(--cold)\"],\"speed\":0.5}".into(),
+        "{\"program\":\"waves\",\"colors\":[\"var(--cold)\"]}".into(),
+    ];
+    assert_eq!(canvases(page), expected, "{page}");
+    assert!(page.contains("const programs = { plasma, waves }") && html.notes.is_empty(), "{:?}", html.notes);
+    for language in [Language::React, Language::Tailwind] {
+        let code = generate_script(&script, &["Board"], language);
+        let (board, race, knob) = (read(&code, "Board.tsx"), read(&code, "Race.tsx"), read(&code, "Knob.tsx"));
+        for said in [
+            "laneShader={{ program: plasma, colors: ['var(--hot)'], numbers: { scale: 9 } }}",
+            "laneShader={{ program: plasma, colors: ['var(--cold)'], numbers: { scale: 5 } }}",
+            "laneShader={{ program: waves, colors: ['var(--cold)'], speed: 0.5 }}",
+            "shader={{ program: waves, colors: ['var(--cold)'] }}",
+            "import { plasma, waves } from './shader'",
+        ] {
+            assert!(board.contains(said), "no {said} in {board}");
+        }
+        // The copy that changes nothing says nothing.
+        assert_eq!(board.matches("laneShader=").count(), 3, "{board}");
+        assert!(race.contains("laneShader?: Look | false") && race.contains("{laneShader !== false && (") && race.contains("{...(laneShader ?? { program: plasma, colors: ['var(--hot)'], numbers: { scale: 5 } })}"), "{race}");
+        assert!(race.contains("import { Shader, plasma, type Look } from './shader'") && knob.contains("shader?: Look | false"), "{race}{knob}");
+    }
+}
+
+#[test]
+fn a_copy_changes_a_shader_through_the_copies_around_it() {
+    let script = format!("{PAINTED} use Card in Board name=First; use Card in Board y=300 name=Second; set Card/Race/Lane shader=\"plasma $hot scale=7\"; set Second/Race/Lane shader=\"plasma $cold scale=8\"; set Second/Knob shader=\"waves $cold\"");
+    let html = generate_script(&script, &["Board"], Language::Html);
+    let shown = canvases(read(&html, "Board.html"));
+    let says = |at: usize, words: [&str; 2]| words.iter().all(|word| shown[at].contains(word));
+    assert!(shown.len() == 4 && says(0, ["hot", "\"scale\":7"]) && says(1, ["waves", "hot"]) && says(2, ["cold", "\"scale\":8"]) && says(3, ["waves", "cold"]), "{shown:?}");
+    let react = generate_script(&script, &["Board"], Language::React);
+    let card = read(&react, "Card.tsx");
+    assert!(card.contains("laneShader={laneShader ?? { program: plasma, colors: ['var(--hot)'], numbers: { scale: 7 } }}") && card.contains("shader={knobShader}"), "{card}");
+}
+
+#[test]
+fn a_copy_gives_a_shader_to_a_plain_layer_or_takes_one_away() {
+    let script = format!("{PAINTED} use Race in Board name=Same; use Race in Board y=100 name=Given; use Race in Board y=200 name=Taken; set Given/Bare shader=\"waves $cold\"; set Taken/Lane shader=none fill=#FF0000");
+    let html = generate_script(&script, &["Board"], Language::Html);
+    let shown = canvases(read(&html, "Board.html"));
+    let programs: Vec<bool> = shown.iter().map(|look| look.contains("waves")).collect();
+    assert_eq!(programs, [false, false, true], "{shown:?}");
+    assert!(rule(read(&html, "Board.css"), "[data-part=\"race-lane\"]").contains("background: #ff0000;") && html.notes.is_empty(), "{:?}", html.notes);
+    let react = generate_script(&script, &["Board"], Language::React);
+    let (board, race) = (read(&react, "Board.tsx"), read(&react, "Race.tsx"));
+    assert!(board.contains("bareShader={{ program: waves, colors: ['var(--cold)'] }}") && board.contains("laneShader={false}"), "{board}");
+    assert!(race.contains("{bareShader && (") && race.contains("{...bareShader}"), "{race}");
+}
+
+#[test]
+fn what_no_page_can_do_of_the_shader_of_a_copy_is_told() {
+    let copies = "use Race in Board name=Same; use Race in Board y=100 name=Other;";
+    let quiet = generate_script(&format!("{PAINTED} {copies}"), &["Board"], Language::Html);
+    assert!(quiet.notes.is_empty(), "{:?}", quiet.notes);
+    for (change, note) in [
+        ("set Other/Lane shader=frost", "Lane: its shader (frost) bends"),
+        ("set Other/Lane shader=chromatic", "Lane: its shader (chromatic) works"),
+    ] {
+        for language in [Language::React, Language::Tailwind, Language::Html] {
+            let told = generate_script(&format!("{PAINTED} {copies} {change}"), &["Board"], language).notes;
+            assert!(told.len() == 1 && told.iter().all(|told| told.starts_with(note)), "{change}: {told:?}");
+        }
+    }
+    let pill = "new frame Pill in \"Page 1\" layout=row padding=10 w=100 h=40 stroke=#FFFFFF strokeWidth=1 shader=plasma; component Pill; new frame Board in \"Page 1\" x=300 w=200 h=200; use Pill in Board name=Other; set Other strokeWidth=4";
+    let told = generate_script(pill, &["Board"], Language::Html).notes;
+    assert!(told.iter().any(|note| note.starts_with("Other: a copy changes its border")), "{told:?}");
+}
+
+#[test]
+fn a_shader_that_a_copy_gives_to_a_drawing_or_a_picture_is_told() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gold-preview.fig");
+    let photo = std::env::temp_dir().join(format!("fastpencil-code-{}.gif", std::process::id()));
+    std::fs::write(&photo, b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;").unwrap();
+    let mut file = FigFile::open_to_edit(&path).unwrap();
+    let script = format!("new page Marks; new frame Star in Marks w=200 h=60; mv 1:3500 in Star; new image Photo in Star y=60 w=20 h=20 src=\"{}\"; new text Word in Star y=90 text=Hi; component Star; new frame Board in Marks x=300 w=200 h=200; use Star in Board name=Other; set Other/preline shader=plasma; set Other/Photo shader=waves", photo.display());
+    crate::edit::run(&mut file, &script).unwrap();
+    std::fs::remove_file(&photo).unwrap();
+    let catalog = components::list(&file).unwrap();
+    let targets = crate::select::records(&crate::select::Outline::new(&file), "Marks/Board");
+    for language in [Language::React, Language::Tailwind, Language::Html] {
+        let told = generate(&file, &catalog, &targets, language).unwrap();
+        for note in ["preline: its shader (plasma) fills a drawing", "Photo: a copy of Star gives it a shader (waves)"] {
+            assert!(told.notes.iter().any(|told| told.starts_with(note)), "no {note} in {:?}", told.notes);
+        }
+        // No prop is offered that would do nothing.
+        assert!(told.files.iter().all(|file| !String::from_utf8_lossy(&file.contents).contains("Shader?: ")));
+    }
+}
+
+#[test]
+fn a_copy_in_a_slot_of_a_copy_keeps_what_it_changes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/slots.fig");
+    let mut file = FigFile::open_to_edit(&path).unwrap();
+    crate::edit::run(&mut file, "new frame Host in \"Slots fixture\" x=3000 w=700 h=300; mv 14:82 in Host; set 14:23 shader=plasma; set 14:82/14:91 shader=waves; set 14:82/14:91/14:24 text=Changed").unwrap();
+    let catalog = components::list(&file).unwrap();
+    let targets = crate::select::records(&crate::select::Outline::new(&file), "Host");
+    let html = generate(&file, &catalog, &targets, Language::Html).unwrap();
+    let page = read(&html, "Host.html");
+    let shown = canvases(page);
+    assert!(shown.len() == 2 && shown[0].contains("plasma") && shown[1].contains("waves"), "{shown:?}");
+    assert!(page.contains(">Changed<"), "{page}");
+}

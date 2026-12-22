@@ -15,7 +15,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::*;
 
-use crate::gpu::{self, Buffer, Camera, Device, Gpu, Pipeline, Texture, Upload, View};
+use crate::gpu::{self, Buffer, Camera, Device, Draws, Gpu, Pipeline, Texture, Upload, View};
 
 pub type Encoder = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;
 type Commands = ProtocolObject<dyn MTLCommandBuffer>;
@@ -104,14 +104,26 @@ fn compile(device: &Device, vertex: &ProtocolObject<dyn MTLFunction>, source: &s
     let shared = include_str!("shader.metal").replacen("// PROGRAM\n", &format!("{}{program}", include_str!("program.metal")), 1);
     let whole = NSString::from_str(&format!("#define PROGRAM\n{shared}"));
     let library = device.newLibraryWithSource_options_error(&whole, None).map_err(|error| shader::complaint(&error.localizedDescription().to_string()))?;
-    let made = |blends| gpu::pipeline(device, vertex, &library, blends);
-    Ok((made(false)?, made(true)?))
+    let made = |draws| gpu::pipeline(device, vertex, &library, draws);
+    Ok((made(Draws::Over)?, made(Draws::Blended)?))
 }
 
 impl Gpu {
     /// Who to tell when a program that was not there is.
     pub fn wake_with(&self, wake: impl Fn() + Send + Sync + 'static) {
         *self.stage.wake.borrow_mut() = Some(Arc::new(wake));
+    }
+
+    /// Makes something the GPU needs on a thread of its own and tells the window when it is there
+    /// or, where there is no window to wait for it, right here.
+    pub fn aside(&self, make: impl FnOnce() + Send + 'static) {
+        match self.stage.wake.borrow().clone() {
+            Some(wake) => _ = std::thread::spawn(move || {
+                make();
+                wake();
+            }),
+            None => make(),
+        }
     }
 
     /// Keeps a frame on its way, to know how it ends.
@@ -143,7 +155,6 @@ impl Gpu {
     /// The programs of a scene, each made once. Those that are new are made on a thread of their
     /// own where someone waits for the window, and right here where nobody does.
     pub fn learn(&self, programs: &[Arc<Shader>]) -> Vec<Slot> {
-        let wake = self.stage.wake.borrow().clone();
         let learn = |program: &Arc<Shader>| {
             let mut known = self.stage.programs.borrow_mut();
             if let Some(slot) = known.get(&program.source) {
@@ -158,16 +169,7 @@ impl Gpu {
                     *slot = state;
                 }
             };
-            match &wake {
-                Some(wake) => {
-                    let wake = Arc::clone(wake);
-                    std::thread::spawn(move || {
-                        make();
-                        wake();
-                    });
-                }
-                None => make(),
-            }
+            self.aside(make);
             slot
         };
         programs.iter().map(learn).collect()
@@ -198,11 +200,11 @@ impl Gpu {
     }
 
     /// Clears a target and draws parts of a scene on it. The encoder is left open, for what goes
-    /// over them.
+    /// over them. `beneath` draws on the ground, before the page.
     #[allow(clippy::too_many_arguments)]
-    pub fn page(&self, commands: &Commands, target: &Texture2d, clear: [f32; 4], scene: &Upload, moment: &Moment, spans: &[Range<usize>], camera: Camera, size: (f64, f64)) -> Option<Encoder> {
+    pub fn page(&self, commands: &Commands, target: &Texture2d, clear: [f32; 4], beneath: &dyn Fn(&Encoder), scene: &Upload, moment: &Moment, spans: &[Range<usize>], camera: Camera, size: (f64, f64)) -> Option<Encoder> {
         self.stage.pool.borrow_mut().turn();
-        let show = Show { gpu: self, commands, scene, moment, poses: self.poses(moment.poses)? };
+        let show = Show { gpu: self, commands, beneath, scene, moment, poses: self.poses(moment.poses)? };
         show.draw(&Place { target, size, camera, apart: None }, spans, Some(clear))
     }
 }
@@ -211,6 +213,7 @@ impl Gpu {
 struct Show<'a> {
     gpu: &'a Gpu,
     commands: &'a Commands,
+    beneath: &'a dyn Fn(&Encoder),
     scene: &'a Upload,
     moment: &'a Moment<'a>,
     poses: Buffer,
@@ -271,6 +274,9 @@ impl Show<'_> {
         }
         let mut view = self.view(place);
         let mut encoder = self.gpu.pass(self.commands, place.target, clear)?;
+        if place.apart.is_none() {
+            (self.beneath)(&encoder);
+        }
         self.bind(&encoder, &view)?;
         for span in spans {
             let mut from = span.start;

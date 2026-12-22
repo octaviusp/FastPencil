@@ -6,6 +6,8 @@ using namespace metal;
 
 // Whether it sees what is on the target already, to blend with it in its own way.
 constant bool FETCH [[function_constant(0)]];
+// Whether it draws the interface, whose signals no design has.
+constant bool SIGNALS [[function_constant(1)]];
 
 struct Prim {
     float4 matrix;
@@ -339,6 +341,114 @@ constexpr sampler near_edge(filter::linear, mip_filter::linear, address::clamp_t
 
 // PROGRAM
 
+#ifndef PROGRAM
+// The interface's signals, computed where they show. An agent has marks of its own, by number:
+// 0 dots, 1 lines, 2 cells, 3 rings. All sizes are points; `edge` is half a pixel in them.
+enum { MARKS = 16, SIGN, HATCH, SEED, WORDMARK };
+constant float3 DARK = float3(6, 7, 7) / 255, BONE = float3(233, 236, 228) / 255;
+
+static float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+static float noise(float2 p) {
+    float2 i = floor(p), f = fract(p), u = f * f * (3 - 2 * f);
+    return mix(mix(hash(i), hash(i + float2(1, 0)), u.x), mix(hash(i + float2(0, 1)), hash(i + 1), u.x), u.y);
+}
+
+static float below(float edge, float d) { return smoothstep(edge, -edge, d); }
+
+// What a layer is before it is there: its agent's marks, as dense as what is under them is light,
+// and a front of 8 point cells that uncovers it. `radii`: kind, whether it runs, the least density
+// and how much of what is under them they hide. `params`: how far the front is, and whether it
+// goes straight down. At 0 there is no front yet, and at 1 nothing is left to cover.
+static float4 marks(float2 at, float2 size, float4 radii, float2 params, float3 agent, float3 there, float time, float edge) {
+    uint kind = uint(radii.x);
+    float run = time * radii.y, done = params.x;
+    if (done >= 1) return 0;
+    float2 block = floor(at / 8), mid = (block * 8 + 4) / size;
+    float ragged = noise(block * 0.16 + float2(radii.x * 17, run * 0.25)) - 0.5;
+    float t = params.y > 0 ? done - mid.y + ragged * 0.08 : done * 1.24 - 0.12 - dot(mid, float2(0.16, 0.84)) + ragged * 0.36 * smoothstep(0.0, 0.12, done);
+    float line = clamp(4 / size.y, 0.01, 0.1);
+    if (done > 0 && t > line) return 0;
+    if (done > 0 && t > -line) return float4(agent, 1);
+    float bright = max(luminosity(there), radii.z);
+    float left = done > 0 ? mix(0.42, 1.0, smoothstep(-0.7, 0.0, t)) : 0.5;
+    float on = 0;
+    if (kind == 0) {
+        float2 cell = (floor(at / 6) + 0.5) * 6;
+        on = below(edge, length(at - cell) - left * (0.35 + 2.3 * bright));
+    } else if (kind == 1) {
+        float bend = at.x + 7 * sin(at.y * 0.021 + run * 0.8) + 5 * bright;
+        on = below(edge / 3, abs(fract(bend / 6) - 0.5) * 2 - left * (0.10 + 0.55 * bright));
+    } else if (kind == 2) {
+        float2 cell = floor(at / 9);
+        on = step(hash(cell + floor(run * 2 + hash(cell) * 7)), left * (0.06 + 0.62 * bright));
+    } else {
+        float far = length(at - size * float2(0.5, 1));
+        on = below(edge / 4, abs(fract((far - run * 9) / 8) - 0.5) * 2 - left * (0.08 + 0.5 * bright));
+    }
+    return float4(mix(DARK, agent * (done > 0 ? mix(0.5, 1.0, left) : 0.62), on), max(on, radii.w));
+}
+
+// An agent's sign: how much ink there is on its color. `radii`: kind, whether it runs.
+static float sign_ink(float2 uv, float4 radii, float time, float edge) {
+    uint kind = uint(radii.x);
+    float2 q = uv * 4, cell = floor(q);
+    float t = time * radii.y;
+    edge *= 4;
+    if (kind == 0) return below(edge, length(fract(q) - 0.5) - 0.28 - 0.1 * sin(t * 3 - cell.x - cell.y));
+    if (kind == 1) return below(edge, abs(fract(q.x + 0.22 * sin(uv.y * 6 + t * 2.4)) - 0.5) - 0.22);
+    if (kind == 2) return fmod(cell.x + cell.y + floor(t * 1.6), 2.0);
+    return below(edge, abs(fract(length(uv - 0.5) * 4.4 - t * 0.8) - 0.5) - 0.22);
+}
+
+// Points set by the golden angle. `radii`: the gap, how far it has grown, whether it runs.
+static float4 seed(float2 q, float2 size, float4 radii, float3 agent, float time, float edge) {
+    float gap = radii.x, most = min(size.x, size.y) * 0.5 - gap, r = length(q) / gap;
+    float2 ink = 0;
+    float inner = max(r - 1.3, 0.0), first = floor(inner * inner), t = time * radii.z;
+    if (r * gap > most + gap) return 0;
+    for (uint i = 0; i < 150; i++) {
+        float k = first + float(i), ring = sqrt(k + 0.5);
+        if (ring > r + 1.3 || ring * gap > most * radii.y) break;
+        float a = k * 2.3999632 + t * 0.05;
+        float wave = 0.5 + 0.5 * sin(ring * 0.9 - t * 1.1 + 2 * sin(a * 3));
+        float bead = 0.36 * gap * (0.35 + 0.95 * wave) * smoothstep(0.0, 1.5, radii.y * most / gap - ring + 0.6);
+        float on = below(edge, length(q - float2(cos(a), sin(a)) * ring * gap) - bead);
+        ink = max(ink, on * float2(0.35 + 0.65 * wave, smoothstep(0.86, 1.0, wave)));
+    }
+    return float4(mix(BONE, agent, ink.y), ink.x);
+}
+
+// FASTPENCIL in cells, 4 by 5 a letter. A slow front reads it again in lines.
+static float4 wordmark(float2 uv, float2 size, float3 signal, float time) {
+    constexpr int LETTERS[10] = {1019528, 1023897, 1019679, 1009254, 1023880, 1019535, 647097, 1017999, 419430, 559247};
+    float column = clamp(uv.x, 0.0, 0.9999) * 47;
+    int letter = int(column / 5), x = int(fmod(column, 5.0));
+    // The I is two cells wide.
+    if (column >= 40) { letter = column < 43 ? 8 : 9; x = int(column < 43 ? column - 39 : column - 43); }
+    int y = int(clamp(uv.y, 0.0, 0.9999) * 5);
+    if (x > 3 || !(LETTERS[letter] >> ((4 - y) * 4 + 3 - x) & 1)) return 0;
+    float front = fract(time * 0.07) * 1.8 - 0.4;
+    float near = smoothstep(0.16, 0.0, abs(uv.x + 0.06 * (noise(float2(uv.y * 9, time)) - 0.5) - front));
+    return float4(near >= 0.5 ? signal : BONE, step(near * 0.62, fract(uv.y * size.y / 4)));
+}
+
+static float4 signal(uint kind, device const Prim &p, float2 local, float3 paint, float3 there, float time, float edge) {
+    float2 size = p.rect.zw - p.rect.xy, at = local - p.rect.xy;
+    switch (kind) {
+        case MARKS: return marks(at, size, p.radii, p.params, paint, there, time, edge);
+        case SIGN: return float4(paint, sign_ink(at / size, p.radii, time, edge / size.x));
+        case HATCH: return float4(paint, 0.5 * below(edge / 9 + 0.05, abs(fract((at.x + at.y - time * p.params.x * 7) / 9) - 0.5) * 2 - 0.27));
+        case SEED: return seed(at - size * 0.5, size, p.radii, paint, time, edge);
+        default: return wordmark(at / size, size, paint, time);
+    }
+}
+#endif
+
 fragment float4 draw_fragment(Fragment in [[stage_in]], device const Prim *prims [[buffer(0)]],
                               device const Clip *clips [[buffer(1)]], constant View &view [[buffer(2)]],
                               device const uint *words [[buffer(3)]], device const Image *images [[buffer(4)]],
@@ -379,6 +489,9 @@ fragment float4 draw_fragment(Fragment in [[stage_in]], device const Prim *prims
             whiter = lit.y;
             break;
         }
+#ifndef PROGRAM
+        default: if (SIGNALS) cover = saturate(0.5 - box_distance(in.local, p.rect, 0) * per);
+#endif
     }
     float around = 1;   // how much its clips let through
     for (uint at = p.clip; at != ~0u; at = clips[at].parent) {
@@ -468,6 +581,10 @@ fragment float4 draw_fragment(Fragment in [[stage_in]], device const Prim *prims
         uint first = uint(along);
         color = mix(unpack_unorm4x8_to_float(words[p.paint + 21 + first]), unpack_unorm4x8_to_float(words[p.paint + 21 + min(first + 1, 7u)]), fract(along));
     }
+    if (SIGNALS && kind >= MARKS) {
+        float4 made = signal(kind, p, in.local, color.rgb, FETCH ? there.rgb : float3(0), view.time, 0.5 / per);
+        color = float4(made.rgb, color.a * made.a);
+    }
 #endif
     if (role == FILL) color = mix(color, pose.fill, pose.back[1].w);
     if (role == STROKE) color = mix(color, pose.stroke, pose.back[2].w);
@@ -501,5 +618,28 @@ fragment float4 blur_fragment(Pass in [[stage_in]], constant Smear &smear [[buff
         whole += 2 * (a + b);
     }
     return sum / whole;
+}
+
+// The canvas: points at rest, 24 apart, each a quad of its own so that what is between them costs
+// nothing. A ring spreads through them from where a hand has just worked.
+struct Lattice { float2 size; float2 origin; float2 hand; float2 across; float4 agent; float scale; float time; float light; };
+struct Point { float4 position [[position]]; float2 from; float4 color [[flat]]; float radius [[flat]]; };
+
+vertex Point lattice_vertex(uint corner [[vertex_id]], uint index [[instance_id]], constant Lattice &field [[buffer(0)]]) {
+    uint across = uint(field.across.x);
+    float2 at = (float2(index % across, index / across) - 0.5) * 24 + field.origin;
+    float far = length(at - field.hand);
+    float wave = field.agent.a * smoothstep(90.0, 0.0, abs(far - fract(field.time * 0.16) * 900)) * smoothstep(900.0, 60.0, far);
+    Point out;
+    out.radius = 0.75 + 1.7 * wave;
+    out.from = (float2(corner & 1, corner >> 1) * 2 - 1) * (out.radius + 1);
+    out.color = float4(mix(field.light > 0 ? DARK : BONE, field.agent.rgb, wave), 1) * (0.17 + 0.75 * wave);
+    float2 place = (at + out.from) / field.size;
+    out.position = float4(place.x * 2 - 1, 1 - place.y * 2, 0, 1);
+    return out;
+}
+
+fragment float4 lattice_fragment(Point in [[stage_in]], constant Lattice &field [[buffer(0)]]) {
+    return in.color * below(0.5 / field.scale, length(in.from) - in.radius);
 }
 #endif

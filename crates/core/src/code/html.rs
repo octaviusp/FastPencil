@@ -7,7 +7,7 @@ use super::element::{Arg, Content, Element};
 use super::motion::{Named, keyframes};
 use super::names::escaped;
 use super::props::Field;
-use super::shaders::{self, Programs};
+use super::shaders::{self, Look, Programs};
 use super::variants::{Branch, Rendered, stylesheet};
 use crate::tokens::slug;
 
@@ -16,6 +16,8 @@ use crate::tokens::slug;
 struct Given {
     values: BTreeMap<String, String>,
     nodes: BTreeMap<String, String>,
+    /// What canvases show; none for one taken away.
+    looks: BTreeMap<String, Option<Look>>,
 }
 
 struct Writer<'a> {
@@ -84,7 +86,14 @@ impl Writer<'_> {
                 Arg::Node(node) => {
                     inner.nodes.insert(name.clone(), self.element(unit, node, given, None, "", depth));
                 }
+                Arg::Look { look, prop } => {
+                    let passed = prop.as_ref().and_then(|prop| given.looks.get(prop));
+                    inner.looks.insert(name.clone(), passed.unwrap_or(look).clone());
+                }
                 Arg::Pass(prop) => {
+                    if let Some(look) = given.looks.get(prop) {
+                        inner.looks.insert(name.clone(), look.clone());
+                    }
                     if let Some(html) = given.nodes.get(prop) {
                         inner.nodes.insert(name.clone(), html.clone());
                     }
@@ -115,11 +124,15 @@ impl Writer<'_> {
         if element.call.is_some() {
             return self.call(unit, element, given, extra, depth);
         }
+        let shader = element.given.as_ref().and_then(|prop| given.looks.get(prop)).map_or(element.shader.as_ref(), Option::as_ref);
+        if element.tag == "canvas" && shader.is_none() {
+            return String::new();
+        }
         let indent = "  ".repeat(depth);
         let tag = element.tag;
         let own = element.class.as_deref().map(|c| class(&self.units[unit], c));
         let classes = [own.as_deref(), extra].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let note = element.note.as_ref().map_or_else(String::new, |note| format!("{indent}<!-- {} -->\n", note.replace("--", "- -")));
+        let note: String = element.note.iter().map(|note| format!("{indent}<!-- {} -->\n", note.replace("--", "- -"))).collect();
         let mut head = format!("{note}{indent}<{tag}");
         if !classes.is_empty() {
             head.push_str(&format!(" class=\"{classes}\""));
@@ -130,7 +143,7 @@ impl Writer<'_> {
                 value => head.push_str(&format!(" {name}=\"{}\"", escaped(value))),
             }
         }
-        if let Some(shader) = &element.shader {
+        if let Some(shader) = shader {
             head.push_str(&format!(" data-shader=\"{}\" aria-hidden=\"true\"", escaped(&shader.json())));
         }
         if element.tilts {

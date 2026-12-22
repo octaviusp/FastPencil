@@ -10,6 +10,7 @@ use fastpencil_core::select;
 use kurbo::{Point, Vec2};
 
 use crate::motion::ease;
+use crate::ui::rgb;
 
 /// How long an agent stays on screen after the last that was heard of it.
 pub const STAY: Duration = Duration::from_secs(15 * 60);
@@ -22,8 +23,8 @@ const HANDED: Duration = Duration::from_secs(4);
 const QUIET: u64 = 90;
 /// How often the words about time change.
 const TICK: Duration = Duration::from_secs(5);
-/// The line around a layer just touched fades in this long.
-pub const GLOW: f32 = 1.1;
+/// The front that uncovers a layer passes over it in this long.
+pub const SHOWS: f32 = 0.7;
 /// What a change of state takes to show.
 pub const TURN: f32 = 0.7;
 /// From the event to the first layer.
@@ -43,24 +44,26 @@ const REST: f32 = 1.4;
 const STROLL: f32 = 2.8;
 /// Stops nearer in time than this are passed by.
 const STOP: f32 = 0.09;
-/// How long a word for the work stays, and a light takes around its area, in seconds.
+/// How long a word for the work stays, in seconds.
 const WORD: f32 = 4.2;
-const LAP: f32 = 6.5;
 
-const COLORS: [Rgba; 12] = [
-    [0.36, 0.78, 1.0, 1.0],
-    [1.0, 0.62, 0.26, 1.0],
-    [0.98, 0.47, 0.66, 1.0],
-    [0.55, 0.9, 0.62, 1.0],
-    [0.71, 0.58, 1.0, 1.0],
-    [1.0, 0.84, 0.32, 1.0],
-    [0.3, 0.89, 0.83, 1.0],
-    [1.0, 0.49, 0.43, 1.0],
-    [0.55, 0.66, 1.0, 1.0],
-    [0.83, 0.93, 0.42, 1.0],
-    [0.93, 0.6, 0.97, 1.0],
-    [0.75, 0.82, 0.9, 1.0],
+/// Bright enough for ink on them, and apart from the bone that is the person's.
+pub const COLORS: [Rgba; 12] = [
+    rgb(0xC6F432),
+    rgb(0x35D6FF),
+    rgb(0xFF7A3D),
+    rgb(0xA98BFF),
+    rgb(0xFFD23F),
+    rgb(0xFF7AB8),
+    rgb(0x2FE6A8),
+    rgb(0x7FA6FF),
+    rgb(0xFFAE94),
+    rgb(0xE58CFF),
+    rgb(0x9FD8C8),
+    rgb(0xD9B25F),
 ];
+/// How many kinds of marks there are.
+const KINDS: usize = 4;
 
 /// What agents that give no name go by.
 const NAMES: [&str; 20] = [
@@ -126,6 +129,11 @@ pub fn plan(left: Plan, layers: &[String], calm: bool) -> Plan {
 impl Agent {
     pub fn color(&self) -> Rgba {
         COLORS[self.color % COLORS.len()]
+    }
+
+    /// Its own marks, by number: 0 dots, 1 lines, 2 cells, 3 rings.
+    pub fn marks(&self) -> usize {
+        self.color % KINDS
     }
 
     /// What it has not got to yet, from now on.
@@ -235,12 +243,6 @@ impl Agent {
         }
     }
 
-    /// How far the lights around its area are, from 0 to 1.
-    pub fn turn(&self) -> f32 {
-        // Each a little apart from the others.
-        (self.turned() / LAP + self.color as f32 * 0.137).fract()
-    }
-
     /// When something about it changes that time alone brings.
     pub fn wake(&self, handed: bool) -> Duration {
         let since = self.seen.elapsed();
@@ -281,8 +283,8 @@ impl Agent {
     /// Whether it still walks, or something it did still shows.
     pub fn moving(&self) -> bool {
         let last = self.way.last().map_or(0.0, |(at, _)| *at);
-        let glow = self.touched.last().map_or(0.0, |(_, at)| at + GLOW);
-        self.age() < last.max(glow) + 0.05 || self.turned() < TURN
+        let shows = self.touched.last().map_or(0.0, |(_, at)| at + SHOWS);
+        self.age() < last.max(shows) + 0.05 || self.turned() < TURN
     }
 
     /// Where the cursor is on the page.
@@ -395,8 +397,8 @@ pub fn handed(crew: &[Agent], agent: &Agent) -> bool {
     agent.area.is_none() && crew.iter().any(|other| other.area.is_some() && other.file == agent.file && (other.works() || other.seen >= agent.seen))
 }
 
-pub fn colors_in(crew: &[Agent], file: &Path) -> Vec<Rgba> {
-    crew.iter().filter(|agent| agent.file == file).map(Agent::color).collect()
+pub fn on<'a>(crew: &'a [Agent], file: &'a Path) -> impl Iterator<Item = &'a Agent> {
+    crew.iter().filter(move |agent| agent.file == file)
 }
 
 /// `2 designing, 1 waiting, 1 done`, of a file or of all.

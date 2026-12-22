@@ -21,6 +21,9 @@ const TYPING: f32 = 0.6;
 /// The outline of a new layer is drawn this long before the layer fills it.
 const LEAD: f32 = 0.12;
 
+/// What the front of an agent's marks still takes to pass over the last layer once that is there.
+const TAIL: f32 = crate::crew::SHOWS - LEAD - ENTER;
+
 /// A page as it was drawn, kept to compare the next one with.
 #[derive(Default, Clone)]
 pub struct Still {
@@ -228,7 +231,7 @@ impl Motion {
         if moves.is_empty() && clips.is_empty() && gone.is_empty() {
             return None;
         }
-        let length = moves.iter().map(|one| one.start + one.how.takes()).chain(clips.values().map(|(start, _)| start + MORPH)).fold(MORPH, f32::max);
+        let length = moves.iter().map(|one| one.start + one.how.takes()).chain(clips.values().map(|(start, _)| start + MORPH)).fold(MORPH, f32::max) + if entering.is_empty() { 0.0 } else { TAIL };
         let clips = clips.into_iter().map(|(at, (start, from))| (at, start, from)).collect();
         moves.sort_by(|a, b| a.start.total_cmp(&b.start));
         let mut prims = new.prims.clone();

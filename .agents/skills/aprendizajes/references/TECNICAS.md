@@ -44,7 +44,7 @@ Formas de trabajar, probar y medir que dieron resultado en este proyecto.
 ## Filmar la ventana encuentra lo que una captura no muestra
 - **Hacer:** `fastpencil-app --ui - fin.png "size 1280 560 2; film cuadros 20"` mientras un guion repite ediciones reales de un agente; después armar una hoja de cuadros con `ffmpeg` (`tile`) y mirarla.
 - **Por qué:** las capturas del final salían bien. En la hoja se vieron tres defectos de tiempo: la vista tardaba 5 s en cambiar de página, un cursor ajeno y otro flotando en una página vacía.
-- **Evidencia:** así se hizo `assets/demo.gif` (2026-12-22).
+- **Evidencia:** así se hizo el primer GIF del README (2026-12-22).
 
 ## En una skill, `$1` lo reemplaza el programa que la carga
 - **Hacer:** escribir `@1` y `@2` en los ejemplos de edición. La CLI acepta las dos formas.

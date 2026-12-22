@@ -1,6 +1,6 @@
 //! Over the page, what the person is at: things on their way into it, and what is highlighted.
 
-use fastpencil_core::page::{Kind, Rgba};
+use fastpencil_core::page::Kind;
 use kurbo::{Rect, Vec2};
 
 use crate::carry::{Carry, Phase, REFUSED};
@@ -9,24 +9,48 @@ use crate::gpu::Upload;
 use crate::icons::Icon;
 use crate::motion::{ease, spring};
 use crate::paint::corners;
-use crate::ui::{DIM, ACCENT, ALL, Box4, RAISED, TEXT, Ui, white};
+use crate::ui::{ALL, BONE, Box4, DIM, INK, INNER, Marks, OVER, RAISED, SIGNAL, TEXT, Ui, WRONG, faded, without};
 use crate::viewer::{Action, Viewer};
 
-pub const AMBER: Rgba = [1.0, 0.76, 0.22, 1.0];
-const INK: Rgba = [0.09, 0.07, 0.03, 1.0];
-const WRONG: Rgba = [1.0, 0.36, 0.36, 1.0];
-/// A lap of the lights around what is highlighted, in seconds.
-const LAP: f32 = 3.2;
 /// How long the word stays beside the number of what was just highlighted.
 const SAID: f32 = 2.4;
-
-fn faded([r, g, b, a]: Rgba, by: f32) -> Rgba {
-    [r, g, b, a * by]
-}
 
 /// What a carried thing's picture goes by among the images of the marks.
 fn name(number: u64, at: usize) -> String {
     format!("carry:{number}:{at}")
+}
+
+/// Layers in the hand: points where they were, lines along the top and the left of where they are
+/// by now, and how far that is.
+pub fn lifted(viewer: &Viewer, doc: &Doc, nodes: &[u32], by: Vec2, ui: &mut Ui<Action>) {
+    let boxes: Vec<Rect> = nodes.iter().map(|&node| bounds(&doc.page, node)).collect();
+    let Some(whole) = boxes.iter().copied().reduce(|a, b| a.union(b)) else { return };
+    // What is in the hand lies over where it was.
+    let held: Vec<Box4> = boxes.iter().map(|&rect| corners(viewer.to_screen(rect).inset(4.0))).collect();
+    let points = Marks { kind: 0, done: 0.0, down: false, runs: false, least: 0.8, hides: 0.0 };
+    for &rect in boxes.iter().filter(|_| by != Vec2::ZERO) {
+        let was = corners(viewer.to_screen(rect - by));
+        for part in without(was, &held) {
+            let clip = ui.clip(part, 0.0);
+            ui.marks(was, points, BONE, clip);
+        }
+    }
+    let ([x, y, ..], [left, top, right, bottom]) = (corners(viewer.to_screen(whole)).map(|value| ui.whole(value)), corners(viewer.view()));
+    let line = faded(BONE, 0.33);
+    ui.fill([left, y, right, y + 1.0], 0.0, line, ALL);
+    ui.fill([x, top, x + 1.0, bottom], 0.0, line, ALL);
+    let says = far(by);
+    let wide = ui.value_width(&says, 11.0) + 16.0;
+    // Over the names of the boards, and inside where the window ends.
+    let (tag_x, tag_y) = ((x + 12.0).clamp(left + 8.0, right - wide - 8.0), (y - 62.0).clamp(top + 8.0, bottom - 90.0));
+    ui.fill([tag_x, tag_y, tag_x + wide, tag_y + 22.0], INNER, BONE, ALL);
+    ui.value(&says, tag_x + 8.0, tag_y + 11.0, 11.0, INK, wide, ALL);
+}
+
+/// How far something went, across and down.
+fn far(by: Vec2) -> String {
+    let part = |value: f64| format!("{}{}", if value < 0.0 { '−' } else { '+' }, value.abs());
+    format!("{}  {}", part(by.x), part(by.y))
 }
 
 /// Puts the pictures of what is carried in their places.
@@ -92,7 +116,7 @@ pub fn carried(viewer: &Viewer, doc: &Doc, ui: &mut Ui<Action>, view: Rect) {
         }
         if carry.phase == Phase::Landing && carry.age() > 0.6 {
             let says = if carry.downloads() { "Downloading" } else { "Placing" };
-            pill(ui, (row.center().x as f32, lowest as f32 + 18.0), says, ACCENT, white(1.0), ease((carry.age() - 0.6) / 0.2), view);
+            pill(ui, (row.center().x as f32, lowest as f32 + 18.0), says, ease((carry.age() - 0.6) / 0.2), view);
         }
     }
 }
@@ -105,8 +129,8 @@ fn target(viewer: &Viewer, carry: &Carry, ui: &mut Ui<Action>, view: Rect, fade:
     }
     let came = if viewer.calm { 1.0 } else { ease(carry.aimed.elapsed().as_secs_f32() / 0.22) };
     let edge = corners(rect.inset(f64::from(2.0 + 9.0 * (1.0 - came))));
-    ui.fill(corners(rect), 2.0, faded(ACCENT, if carry.place.fills { 0.22 } else { 0.07 } * came * fade), ALL);
-    ui.ring(edge, 4.0, 2.0, faded(ACCENT, came * fade), ALL);
+    ui.fill(corners(rect), 2.0, faded(BONE, if carry.place.fills { 0.22 } else { 0.07 } * came * fade), ALL);
+    ui.ring(edge, 0.0, 1.5, faded(BONE, came * fade), ALL);
 }
 
 fn thing(viewer: &Viewer, carry: &Carry, at: usize, rect: Rect, (radius, fade): (f32, f32), ui: &mut Ui<Action>) {
@@ -119,12 +143,12 @@ fn thing(viewer: &Viewer, carry: &Carry, at: usize, rect: Rect, (radius, fade): 
     } else {
         ui.fill(area, radius, faded(RAISED, 0.96 * fade), ALL);
         let size = ((rect.width().min(rect.height()) * 0.3) as f32).clamp(10.0, 26.0);
-        ui.icon(Icon::Image, (rect.center().x as f32, rect.center().y as f32), size, white(0.6 * fade), ALL);
+        ui.icon(Icon::Image, (rect.center().x as f32, rect.center().y as f32), size, faded(DIM, fade), ALL);
     }
-    let line = if carry.phase == Phase::Refused { WRONG } else { ACCENT };
+    let line = if carry.phase == Phase::Refused { WRONG } else { BONE };
     ui.ring(area, radius, 1.5, faded(line, 0.9 * fade), ALL);
     if carry.phase == Phase::Landing && !viewer.calm {
-        ui.light(area, radius, (carry.age() / 1.4).fract(), 9.0, faded(line, ease((carry.age() - 0.1) / 0.3)), ALL);
+        ui.hatch(area, faded(line, ease((carry.age() - 0.1) / 0.3)), true);
     }
 }
 
@@ -138,58 +162,52 @@ fn word(viewer: &Viewer, carry: &Carry, hand: Rect, view: Rect, ui: &mut Ui<Acti
         _ => format!("Place in {short}{size}"),
     };
     let come = if viewer.calm { 1.0 } else { ease(carry.age() / 0.2) };
-    pill(ui, (hand.center().x as f32, hand.y1 as f32 + 20.0), &says, ACCENT, white(1.0), come, view);
+    pill(ui, (hand.center().x as f32, hand.y1 as f32 + 20.0), &says, come, view);
 }
 
-fn pill(ui: &mut Ui<Action>, (middle, y): (f32, f32), text: &str, color: Rgba, ink: Rgba, fade: f32, view: Rect) {
+fn pill(ui: &mut Ui<Action>, (middle, y): (f32, f32), text: &str, fade: f32, view: Rect) {
     let wide = ui.width(text, 12.0, true) + 20.0;
     let x = (middle - wide / 2.0).clamp(view.x0 as f32 + 8.0, (view.x1 as f32 - wide - 8.0).max(view.x0 as f32 + 8.0));
     let y = y.clamp(view.y0 as f32 + 16.0, view.y1 as f32 - 74.0);
-    ui.shadow([x, y - 9.0, x + wide, y + 15.0], 11.0, 10.0, [0.0, 0.0, 0.0, 0.3 * fade]);
-    ui.fill([x, y - 12.0, x + wide, y + 12.0], 12.0, faded(color, fade), ALL);
-    ui.text(text, x + 10.0, y, 12.0, true, faded(ink, fade), wide, ALL);
+    ui.fill([x, y - 12.0, x + wide, y + 12.0], INNER, faded(BONE, fade), ALL);
+    ui.text(text, x + 10.0, y, 12.0, true, faded(INK, fade), wide, ALL);
 }
 
 fn badge(ui: &mut Ui<Action>, (x, y): (f32, f32), text: &str) {
-    let half = (ui.width(text, 12.0, true) / 2.0 + 6.0).max(11.0);
-    ui.fill([x - half - 2.0, y - 13.0, x + half + 2.0, y + 13.0], 13.0, white(1.0), ALL);
-    ui.fill([x - half, y - 11.0, x + half, y + 11.0], 11.0, ACCENT, ALL);
-    let took = ui.width(text, 12.0, true);
-    ui.text(text, x - took / 2.0, y, 12.0, true, TEXT, took + 1.0, ALL);
+    let half = (ui.value_width(text, 12.0) / 2.0 + 6.0).max(11.0);
+    ui.fill([x - half - 2.0, y - 13.0, x + half + 2.0, y + 13.0], INNER, INK, ALL);
+    ui.fill([x - half, y - 11.0, x + half, y + 11.0], INNER, BONE, ALL);
+    let took = ui.value_width(text, 12.0);
+    ui.value(text, x - took / 2.0, y, 12.0, INK, took + 1.0, ALL);
 }
 
-/// Around what is highlighted: a line with lights that run along it, and the name a script can
-/// call it by.
+/// Over what is highlighted: a marker, its strokes, and the name a script can call it by.
 pub fn highlighted(viewer: &Viewer, doc: &Doc, ui: &mut Ui<Action>, view: Rect) {
-    let turns = viewer.glows();
-    let now = viewer.began.elapsed().as_secs_f32();
+    let runs = viewer.glows();
     for light in &viewer.lights {
-        let rect = viewer.to_screen(bounds(&doc.page, light.node));
-        if !rect.inset(24.0).overlaps(view) {
+        let rect = viewer.to_screen(bounds(&doc.page, light.node)).inset(6.0);
+        if !rect.overlaps(view) {
             continue;
         }
         let since = light.since.map_or(f32::MAX, |since| since.elapsed().as_secs_f32());
+        // It is drawn from the left, as a hand would.
         let come = if viewer.calm { 1.0 } else { ease(since / 0.34) };
-        let radius = doc.page.nodes[light.node as usize].radii[0] * viewer.camera().zoom as f32 + 4.0;
-        let edge = corners(rect.inset(f64::from(4.0 + 12.0 * (1.0 - come))));
-        ui.fill(corners(rect), radius, faded(AMBER, 0.20 * (1.0 - ease(since / 0.7))), ALL);
-        ui.ring(edge, radius, 2.0, faded(AMBER, if turns { 0.62 } else { 0.9 } * come), ALL);
-        if turns {
-            // Each a little apart from the others, two to a lap.
-            let turn = now / LAP + light.number as f32 * 0.137;
-            ui.light(edge, radius, turn.fract(), 13.0, faded(AMBER, come), ALL);
-            ui.light(edge, radius, (turn + 0.5).fract(), 13.0, faded(AMBER, 0.8 * come), ALL);
-        }
-        sign(viewer, light.number, rect, since, doc.selection.contains(&light.node) || viewer.hover == Some(light.node), ui);
+        let [x0, y0, x1, y1] = corners(rect);
+        let area = [x0, y0, x0 + (x1 - x0) * come, y1];
+        ui.marker(area, SIGNAL);
+        ui.hatch(area, SIGNAL, runs);
+        ui.ring(area, 0.0, 2.0, SIGNAL, ALL);
+        let near = doc.selection.contains(&light.node) || viewer.hover == Some(light.node);
+        number(viewer, light.number, rect, since, near, ui);
     }
 }
 
-/// On the right of the upper edge: its number and, while there is a reason to, the word.
-fn sign(viewer: &Viewer, number: usize, rect: Rect, since: f32, near: bool, ui: &mut Ui<Action>) {
+/// Over the left of its upper edge: its number and, while there is a reason to, the word.
+fn number(viewer: &Viewer, number: usize, rect: Rect, since: f32, near: bool, ui: &mut Ui<Action>) {
     let star = format!("*{number}");
-    let starred = ui.width(&star, 11.0, true);
-    let word = ui.width("Highlighted", 11.0, true) + 6.0;
-    let roomy = rect.width() as f32 > word + starred + 34.0;
+    let starred = ui.value_width(&star, 11.0);
+    let word = ui.width("Highlighted", 11.0, true) + 8.0;
+    let roomy = rect.width() as f32 > word + starred + 24.0;
     let open = match () {
         () if !roomy => 0.0,
         () if near => 1.0,
@@ -197,19 +215,15 @@ fn sign(viewer: &Viewer, number: usize, rect: Rect, since: f32, near: bool, ui: 
         // It says it, and draws back to its number.
         () => 1.0 - ease((since - SAID) / 0.3),
     };
-    let pop = if viewer.calm { 1.0 } else { spring(since / 0.32).max(0.0) };
+    let (x, y) = (rect.x0 as f32, rect.y0 as f32);
+    // Inside where there is no more window over it.
+    let y = if f64::from(y) - 22.0 < viewer.view().y0 { y } else { y - 22.0 };
     let wide = starred + 14.0 + word * open;
-    let right = rect.x1 as f32 - if roomy { 8.0 } else { 0.0 };
-    let (y, half) = (rect.y0 as f32 - 2.0, 9.0 * pop.min(1.15));
-    let area: Box4 = [right - wide, y - half, right, y + half];
-    ui.fill(area, half, AMBER, ALL);
-    if pop < 0.8 {
-        return;
-    }
+    ui.fill([x, y, x + wide, y + 22.0], 0.0, SIGNAL, ALL);
+    ui.value(&star, x + 7.0, y + 11.0, 11.0, INK, starred + 1.0, ALL);
     if open > 0.5 {
-        ui.text("Highlighted", area[0] + 7.0, y, 11.0, true, faded(INK, (open - 0.5) * 2.0), word, ALL);
+        ui.text("Highlighted", x + 15.0 + starred, y + 11.0, 11.0, true, faded(INK, (open - 0.5) * 2.0), word, ALL);
     }
-    ui.text(&star, right - 7.0 - starred, y, 11.0, true, faded(INK, if open > 0.5 { 0.62 } else { 1.0 }), starred + 1.0, ALL);
 }
 
 /// How to leave a board that plays, which goes once the pointer rests.
@@ -219,24 +233,35 @@ pub fn playing(viewer: &Viewer, ui: &mut Ui<Action>) {
         return;
     }
     let parts = [("P", "Replay", Action::Play), ("Esc", "Done", Action::Rest)];
-    let widths = parts.each_ref().map(|(key, text, _)| (ui.width(key, 11.0, true), ui.width(text, 12.5, false)));
+    let widths = parts.each_ref().map(|(key, text, _)| (ui.value_width(key, 11.0), ui.width(text, 12.5, false)));
     let total: f32 = widths.iter().map(|(key, text)| key + text + 34.0).sum::<f32>() + 8.0;
     let view = viewer.view();
     let (left, top) = (view.center().x as f32 - total / 2.0, view.y1 as f32 - 56.0 + 8.0 * (1.0 - shown));
     let rect = [left, top, left + total, top + 36.0];
     if shown > 0.5 {
-        ui.float(rect, 11.0);
+        ui.float(rect);
         ui.hit(rect, Action::Nothing);
     }
     let mut x = left + 4.0;
     for ((key, text, action), (key_wide, text_wide)) in parts.into_iter().zip(widths) {
         let area = [x, top + 4.0, x + key_wide + text_wide + 34.0, top + 32.0];
         if ui.hovered(area) {
-            ui.fill(area, 8.0, white(0.1 * shown), ALL);
+            ui.fill(area, INNER, faded(OVER, shown), ALL);
         }
-        ui.text(key, x + 12.0, top + 18.0, 11.0, true, faded(DIM, shown), key_wide, ALL);
+        ui.value(key, x + 12.0, top + 18.0, 11.0, faded(DIM, shown), key_wide, ALL);
         ui.text(text, x + 20.0 + key_wide, top + 18.0, 12.5, false, faded(TEXT, shown), text_wide, ALL);
         ui.hit(area, action);
         x = area[2];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_far_it_went_says_which_way() {
+        assert_eq!(far(Vec2::new(54.0, 64.0)), "+54  +64");
+        assert_eq!(far(Vec2::new(-0.5, 0.0)), "−0.5  +0");
     }
 }

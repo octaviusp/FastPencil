@@ -131,6 +131,10 @@ fn the_search_goes_to_a_component_and_tabs_close() {
     let path = design("search");
     let mut viewer = open(&path);
     viewer.act(Action::Find(Scope::Components));
+    viewer.typed("b😀tt");
+    // Letters are counted as the text view counts them.
+    viewer.typing_at(3);
+    assert_eq!(viewer.palette.as_ref().unwrap().caret(|text| text.chars().count() as f32), 2.0);
     viewer.typed("butt");
     viewer.key(Key::Enter, Mods::default());
     assert_eq!(picked(&viewer), "Button");
@@ -523,7 +527,18 @@ fn the_start_screen_says_who_works_on_what_is_not_open() {
     viewer.act(Action::CloseTab(0));
     shelf(&mut viewer, path.parent().unwrap(), &[&path]);
     paint(&mut viewer, &mut painter, &loader);
-    assert!(!viewer.animate());
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let now = crate::start::now(&viewer);
+    assert!(now.title[1].starts_with("changed ") && now.about.as_ref() == Some(&path), "{:?}", now.title);
+    // With nobody at work its picture greets, comes to rest, and then nothing is drawn.
+    let begins = Instant::now();
+    while viewer.animate() {
+        assert!(begins.elapsed() < Duration::from_secs(4), "the picture never rests");
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert!(begins.elapsed() > Duration::from_secs(2) && painter.hero.is_there());
+    viewer.stale = false;
+    assert!(!viewer.animate() && !viewer.stale);
     let board = id(&path, "Board");
     tell(&live, State::Designing, &path, Some(&board), &[]);
     // Nobody works on a file that is not there.
@@ -532,6 +547,9 @@ fn the_start_screen_says_who_works_on_what_is_not_open() {
     assert!(viewer.docs.is_empty() && viewer.crew.len() == 1 && viewer.crew[0].busy());
     shelf(&mut viewer, path.parent().unwrap(), &[&path]);
     paint(&mut viewer, &mut painter, &loader);
+    let now = crate::start::now(&viewer);
+    assert_eq!((now.title[0].as_str(), now.about.as_ref()), (format!("{} is", viewer.crew[0].name).as_str(), Some(&path)));
+    assert_eq!(now.title[1], format!("drawing {name}"));
     // Lights alone, at half the frames.
     viewer.hand = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
     assert!(viewer.animate() && viewer.pace() < 61.0);
@@ -540,6 +558,12 @@ fn the_start_screen_says_who_works_on_what_is_not_open() {
     // To where it works, in one click.
     viewer.act(Action::Agent(0));
     assert!(viewer.doc().is_some() && viewer.crew.len() == 1 && viewer.crew[0].board == select::parse_id(&board));
+    // Off the start screen its picture is let go of.
+    paint(&mut viewer, &mut painter, &loader);
+    assert!(!painter.hero.is_there());
+    // ↵ opens what the start screen is about.
+    viewer.act(Action::Home);
+    assert!(viewer.doc().is_none() && viewer.key(Key::Enter, Mods::default()) && viewer.doc().unwrap().path == path);
     std::fs::remove_file(live).unwrap();
     std::fs::remove_file(path).unwrap();
 }
@@ -652,10 +676,11 @@ fn the_card_of_what_is_picked_is_over_the_agents() {
     let mut painter = crate::paint::Painter::default();
     let loader = crate::paint::Loader::new(|| {});
     let board = viewer.doc().unwrap().page.nodes.iter().position(|node| node.name == "Board").unwrap() as u32;
-    // The board ends in the middle of the card, so the light around it would cross the card.
+    // The board ends in the middle of the card, so the marks on it would cross the card; and the
+    // card is far from the strip under it, which an agent at work makes wider.
     viewer.docs[0].selection = vec![board];
     let at = viewer.docs[0].at;
-    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 700.0, zoom: 0.2 });
+    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 560.0, zoom: 0.2 });
     let mut card = |viewer: &mut Viewer| {
         let target = crate::gpu::texture(&viewer.gpu.device, 2880, 1800, false, objc2_metal::MTLTextureUsage::RenderTarget, objc2_metal::MTLStorageMode::Shared).unwrap();
         let commands = objc2_metal::MTLCommandQueue::commandBuffer(&*viewer.gpu.queue).unwrap();
@@ -676,7 +701,7 @@ fn the_card_of_what_is_picked_is_over_the_agents() {
     viewer.follow();
     assert_eq!(viewer.crew.len(), 1);
     viewer.docs[0].selection = vec![board];
-    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 700.0, zoom: 0.2 });
+    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 560.0, zoom: 0.2 });
     let (_, together) = card(&mut viewer);
     let changed = alone.chunks(4).zip(together.chunks(4)).filter(|(a, b)| a != b).count();
     assert_eq!(changed, 0, "pixels of the card with an agent's light in them");

@@ -1,12 +1,14 @@
 //! What a component must take as props: the properties it declares, and every text, visibility,
-//! and swap an instance of it changes without one. An override with no property would otherwise be
+//! swap, and shader an instance of it changes without one. An override with no property would otherwise be
 //! lost the moment the instance becomes `<Component />`, so it is promoted to a prop.
 
 use std::collections::{BTreeMap, HashMap};
 
 use open_pencil_fig::index::GuidMap;
 
+use super::element::image;
 use super::names::{Unique, camel, pascal};
+use super::shaders;
 use super::svg::is_icon;
 use super::tree::Layer;
 use crate::components::Axis;
@@ -18,6 +20,8 @@ pub enum Field {
     Text,
     Visible,
     Component,
+    /// The program that paints it, with its colors and numbers.
+    Shader,
 }
 
 /// A layer's place in its component: child names from the root, repeats numbered. Names rather
@@ -70,8 +74,13 @@ pub fn value(layer: &Layer, field: Field) -> Option<String> {
     match field {
         Field::Text => layer.text.as_ref().map(|text| text.chars.clone()),
         Field::Visible => Some(layer.visible.to_string()),
-        Field::Component => None,
+        Field::Component | Field::Shader => None,
     }
+}
+
+/// Whether a layer is an `<img>` or a `<video>`.
+pub fn is_picture(layer: &Layer) -> bool {
+    image(layer).is_some() && layer.children.is_empty() && !shaders::runs(layer)
 }
 
 pub fn at<'a>(root: &'a Layer, key: &[String]) -> Option<&'a Layer> {
@@ -94,9 +103,10 @@ impl Unit {
         self.bindings.get(&(key.to_vec(), field)).copied()
     }
 
-    /// The bindings below a key, as `(rest of the key, field)`, in a stable order.
+    /// The bindings below a key, as `(rest of the key, field)`, in a stable order. The shader of a
+    /// use of a component is the shader of that component's root, so it is one of them.
     pub fn bound_under(&self, prefix: &[String]) -> Vec<(Key, Field)> {
-        let below = |(key, field): &(Key, Field)| (key.len() > prefix.len() && key.starts_with(prefix)).then(|| (key[prefix.len()..].to_vec(), *field));
+        let below = |(key, field): &(Key, Field)| (key.len() + usize::from(*field == Field::Shader) > prefix.len() && key.starts_with(prefix)).then(|| (key[prefix.len()..].to_vec(), *field));
         let mut found: Vec<(Key, Field)> = self.bindings.keys().filter_map(below).collect();
         found.sort();
         found
@@ -133,10 +143,13 @@ impl Unit {
             Field::Text => "label",
             Field::Visible => "part",
             Field::Component => "slot",
+            Field::Shader if key.is_empty() => return "shader".to_owned(),
+            Field::Shader => "canvas",
         };
         let base = if echoes { fallback.to_owned() } else { camel(segment, fallback) };
         match field {
             Field::Visible if !base.starts_with("show") => format!("show{}", pascal(&base)),
+            Field::Shader if !base.to_lowercase().ends_with("shader") => format!("{base}Shader"),
             _ => base,
         }
     }
@@ -158,9 +171,11 @@ pub struct Units {
 }
 
 /// A change an instance makes to the component it shows.
-pub struct Change {
+pub struct Change<'a> {
     pub key: Key,
     pub field: Field,
+    /// The layer as the instance shows it.
+    pub layer: &'a Layer,
 }
 
 /// Whether an instance shows something else in a layer's place: another component, or a slot
@@ -173,19 +188,22 @@ pub fn replaced(ours: &Layer, theirs: &Layer) -> bool {
 }
 
 /// Where an instance's layers differ from its component's, matched record by record.
-pub fn changes(instance: &Layer, component: &Layer) -> Vec<Change> {
-    fn walk(instance: &Layer, component: &Layer, key: &mut Key, out: &mut Vec<Change>) {
+pub fn changes<'a>(instance: &'a Layer, component: &Layer) -> Vec<Change<'a>> {
+    fn walk<'a>(instance: &'a Layer, component: &Layer, key: &mut Key, out: &mut Vec<Change<'a>>) {
+        if shaders::shown(instance) != shaders::shown(component) {
+            out.push(Change { key: key.clone(), field: Field::Shader, layer: instance });
+        }
         for (segment, theirs) in keyed(component) {
             let Some(ours) = instance.children.iter().find(|child| child.guid == theirs.guid) else { continue };
             key.push(segment);
             if ours.visible != theirs.visible {
-                out.push(Change { key: key.clone(), field: Field::Visible });
+                out.push(Change { key: key.clone(), field: Field::Visible, layer: ours });
             }
             if replaced(ours, theirs) {
-                out.push(Change { key: key.clone(), field: Field::Component });
+                out.push(Change { key: key.clone(), field: Field::Component, layer: ours });
             } else {
                 if value(ours, Field::Text) != value(theirs, Field::Text) {
-                    out.push(Change { key: key.clone(), field: Field::Text });
+                    out.push(Change { key: key.clone(), field: Field::Text, layer: ours });
                 }
                 walk(ours, theirs, key, out);
             }
@@ -248,7 +266,9 @@ impl Units {
         if self.list[unit].binding(key, field).is_some() || self.list[unit].layer(key).is_none() || depth > 32 {
             return;
         }
-        let through = (1..key.len()).find_map(|cut| {
+        // The root of a component has a shader of its own, and its text and visibility are its use's.
+        let last = key.len() + usize::from(field == Field::Shader);
+        let through = (1..last).find_map(|cut| {
             let (target, _) = self.target(self.list[unit].layer(&key[..cut])?)?;
             Some((target, cut))
         });
@@ -269,21 +289,51 @@ impl Units {
                 self.require(unit, &key, field, Some(name), 0);
             }
         }
+        let mut painted = Vec::new();
         for unit in 0..self.list.len() {
             let mut needed = Vec::new();
             for variant in &self.list[unit].variants {
                 self.overrides(unit, &variant.root, &mut Vec::new(), &mut needed);
             }
-            for (target, key, field) in needed {
+            // What a caller may change inside a layer decides whether it is one drawing, so shaders go last.
+            let (shaders, others): (Vec<_>, Vec<_>) = needed.into_iter().partition(|(.., field)| *field == Field::Shader);
+            for (target, key, field) in others {
+                self.require(target, &key, field, None, 0);
+            }
+            painted.extend(shaders);
+        }
+        for (target, key, field) in painted {
+            if self.paintable(target, &key, 0) {
                 self.require(target, &key, field, None, 0);
             }
         }
     }
 
+    /// Whether the element of a layer can hold a canvas: a drawing and a picture cannot.
+    fn paintable(&self, unit: usize, key: &[String], depth: usize) -> bool {
+        let own = &self.list[unit];
+        let through = (1..=key.len()).find_map(|cut| {
+            let (target, _) = self.target(own.layer(&key[..cut])?)?;
+            (target != unit).then_some((target, cut))
+        });
+        let last = through.map_or(key.len() + 1, |(_, cut)| cut);
+        let layers = || own.variants.iter().flat_map(|variant| (0..last).filter_map(|cut| Some((cut, at(&variant.root, &key[..cut])?))));
+        if depth > 32 || layers().any(|(cut, layer)| own.draws(&key[..cut], layer) || is_picture(layer)) {
+            return false;
+        }
+        through.is_none_or(|(target, cut)| self.paintable(target, &key[cut..], depth + 1))
+    }
+
     fn overrides(&self, unit: usize, layer: &Layer, key: &mut Key, out: &mut Vec<(usize, Key, Field)>) {
         if let Some((target, variant)) = self.target(layer).filter(|&(target, _)| target != unit) {
             let component = &self.list[target].variants[variant].root;
-            out.extend(changes(layer, component).into_iter().map(|change| (target, change.key, change.field)));
+            for change in changes(layer, component) {
+                // What it puts in a slot, or in another's place, may change components too.
+                if change.field == Field::Component {
+                    self.overrides(unit, change.layer, key, out);
+                }
+                out.push((target, change.key, change.field));
+            }
             return;
         }
         for (segment, child) in keyed(layer) {

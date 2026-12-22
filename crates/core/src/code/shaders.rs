@@ -40,6 +40,11 @@ pub fn runs(layer: &Layer) -> bool {
     painted(layer).is_some_and(|shader| !shader.uses.behind && !shader.uses.content)
 }
 
+/// The shader that a layer has a canvas for.
+pub fn shown(layer: &Layer) -> Option<&Shader> {
+    painted(layer).filter(|_| layer.filter.is_none() && runs(layer))
+}
+
 impl Programs {
     pub fn new<'a>(roots: impl Iterator<Item = &'a Layer>) -> Self {
         fn collect<'a>(layer: &'a Layer, into: &mut BTreeSet<(&'a str, &'a str)>) {
@@ -170,18 +175,29 @@ fn blur(shader: &Shader) -> f32 {
     by.parse().ok().or_else(named).unwrap_or(0.0)
 }
 
-/// What the runtime needs to know to show a shader.
-fn look(sheet: &Sheet, shader: &Shader, letters: bool) -> Look {
+/// What the runtime needs to know to show the shader of a layer.
+pub fn look(sheet: &Sheet, layer: &Layer) -> Option<Look> {
+    let shader = shown(layer)?;
     let usual = crate::shader::numbers(&shader.source).unwrap_or_default();
     let numbers = shader.values.iter().filter(|value| !usual.contains(value)).map(|(name, value)| (name.clone(), value.to_string())).collect();
     let program = sheet.programs.0.get(&*shader.source).cloned().unwrap_or_default();
-    Look { program, colors: shader.colors.iter().map(|color| sheet.hex(*color)).collect(), numbers, speed: shader.speed, letters }
+    Some(Look { program, colors: shader.colors.iter().map(|color| sheet.hex(*color)).collect(), numbers, speed: shader.speed, letters: layer.text.is_some() })
 }
 
 /// Puts the canvas of a layer's shader under what its element holds, or what comes nearest to it.
-pub fn add(sheet: &Sheet, layer: &Layer, element: &mut Element) {
+/// With a prop, by its name, there is a canvas for what a use gives, though the layer has none.
+pub fn add(sheet: &Sheet, layer: &Layer, given: Option<&str>, element: &mut Element) {
+    note(layer, element);
+    let shader = look(sheet, layer);
+    if (shader.is_some() || given.is_some()) && !matches!(element.tag, "svg" | "img" | "video") {
+        canvas(shader, given, element);
+    }
+}
+
+/// Says what a browser cannot do of a layer's shader, and does what comes nearest.
+fn note(layer: &Layer, element: &mut Element) {
     if let Some(shader) = &layer.filter {
-        element.note = Some(format!("{}: its shader ({}) works on the pixels of the layer, which a browser does not give it. The layer is here without that effect.", layer.name, shader.name));
+        element.note.push(format!("{}: its shader ({}) works on the pixels of the layer, which a browser does not give it. The layer is here without that effect.", layer.name, shader.name));
         return;
     }
     let Some(shader) = painted(layer) else { return };
@@ -190,13 +206,13 @@ pub fn add(sheet: &Sheet, layer: &Layer, element: &mut Element) {
         if blur > 0.0 && !element.css.iter().any(|(name, _)| *name == "backdrop-filter") {
             element.css.push(("backdrop-filter", format!("blur({})", px(blur))));
         }
-        element.note = Some(format!("{}: its shader ({}) bends what is under the layer, which a browser does not give it. Here that is only blurred.", layer.name, shader.name));
-        return;
+        element.note.push(format!("{}: its shader ({}) bends what is under the layer, which a browser does not give it. Here that is only blurred.", layer.name, shader.name));
+    } else if matches!(element.tag, "svg" | "img" | "video") {
+        element.note.push(format!("{}: its shader ({}) fills a drawing, which has its first color here.", layer.name, shader.name));
     }
-    if matches!(element.tag, "svg" | "img" | "video") {
-        element.note = Some(format!("{}: its shader ({}) fills a drawing, which has its first color here.", layer.name, shader.name));
-        return;
-    }
+}
+
+fn canvas(shader: Option<Look>, given: Option<&str>, element: &mut Element) {
     // A canvas fills the inside of a border, and the layer has its shader under it too.
     let border = element.css.iter().find(|(name, _)| *name == "border").and_then(|(_, line)| line.split_once("px")?.0.parse::<f32>().ok()).unwrap_or(0.0);
     let side = if border > 0.0 { format!("calc(100% + {})", px(border * 2.0)) } else { "100%".into() };
@@ -213,23 +229,32 @@ pub fn add(sheet: &Sheet, layer: &Layer, element: &mut Element) {
         corners,
         ("pointer-events", "none".into()),
     ];
-    let shader = Some(look(sheet, shader, layer.text.is_some()));
-    element.children.push(Element { tag: "canvas", label: "canvas".into(), css, shader, ..Element::default() });
+    element.children.push(Element { tag: "canvas", label: "canvas".into(), css, shader, given: given.map(str::to_owned), ..Element::default() });
     hold_under(&mut element.css);
 }
 
 impl Look {
     /// As the attributes of `<Shader>`.
     pub fn attributes(&self) -> Vec<String> {
+        self.fields().into_iter().map(|(name, value)| if value == "true" { name.to_owned() } else { format!("{name}={{{value}}}") }).collect()
+    }
+
+    /// As an object of a module.
+    pub fn object(&self) -> String {
+        format!("{{ {} }}", self.fields().into_iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join(", "))
+    }
+
+    /// What it says, each as an expression.
+    fn fields(&self) -> Vec<(&'static str, String)> {
         let colors: Vec<String> = self.colors.iter().map(|color| quoted(color)).collect();
-        let mut out = vec![format!("program={{{}}}", self.program), format!("colors={{[{}]}}", colors.join(", "))];
+        let mut out = vec![("program", self.program.clone()), ("colors", format!("[{}]", colors.join(", ")))];
         if !self.numbers.is_empty() {
-            out.push(format!("numbers={{{{ {} }}}}", self.numbers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join(", ")));
+            out.push(("numbers", format!("{{ {} }}", self.numbers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join(", "))));
         }
         if (self.speed - 1.0).abs() > f32::EPSILON {
-            out.push(format!("speed={{{}}}", number(self.speed.into())));
+            out.push(("speed", number(self.speed.into())));
         }
-        out.extend(self.letters.then(|| "letters".to_owned()));
+        out.extend(self.letters.then(|| ("letters", "true".to_owned())));
         out
     }
 

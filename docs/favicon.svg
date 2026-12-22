@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" role="img" aria-label="FastPencil">
+<defs><linearGradient id="tile" x2="0" y2="1"><stop offset="0" stop-color="#D3FB4A"/><stop offset="1" stop-color="#B4E11E"/></linearGradient>
+<linearGradient id="a" gradientUnits="userSpaceOnUse" x1="0" y1="-152" x2="0" y2="6"><stop offset="0" stop-color="#3FC4FF"/><stop offset="0.14" stop-color="#1F6BFF"/><stop offset="0.42" stop-color="#1A3DFF"/><stop offset="0.62" stop-color="#1636C9"/><stop offset="0.86" stop-color="#2C8BFF"/><stop offset="1" stop-color="#1A3DFF"/></linearGradient>
+<linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="138"><stop offset="0" stop-color="#1A3DFF"/><stop offset="0.16" stop-color="#0F1F86"/><stop offset="0.4" stop-color="#060816"/><stop offset="0.68" stop-color="#060816"/><stop offset="0.9" stop-color="#1A34E0"/><stop offset="1" stop-color="#1A3DFF"/></linearGradient>
+<linearGradient id="w" gradientUnits="userSpaceOnUse" x1="0" y1="-150" x2="0" y2="150"><stop offset="0" stop-color="#F4F6EF"/><stop offset="0.3" stop-color="#B9BDB4"/><stop offset="0.7" stop-color="#9A9E95"/><stop offset="1" stop-color="#D5D8CF"/></linearGradient>
+<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="560" y1="0" x2="980" y2="0"><stop offset="0" stop-color="#35D6FF" stop-opacity="0"/><stop offset=".8" stop-color="#6FE2FF" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".9"/></linearGradient>
+<clipPath id="t"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath></defs>
+<g clip-path="url(#t)"><path fill="url(#tile)" d="M100 100h824v824H100z"/>
+<g transform="translate(196 828) rotate(-45)"><path fill="url(#a)" d="M432-152Q316-74 412 6L1200 6V-152Z"/><path fill="url(#g)" d="M432-152Q316-74 412 6L1200 6V-152Z"/><path fill="url(#b)" d="M412 6Q312 72 400 138L1200 138V6Z"/><path fill="#35D6FF" d="M400 138Q412 148 436 154L1200 154V138Z"/><path fill="url(#w)" d="M112-39.5 432-152Q316-74 412 6 312 72 400 138 412 148 436 154L112 40Q88 0 112-39.5Z"/><path fill="#14160F" d="M0 0 112-39.5Q88 0 112 40Z"/></g>
+</g>
+<rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="4"/>
+</svg>

@@ -1,0 +1,150 @@
+@font-face {
+  font-family: Inter;
+  src: url(inter.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --ground: #060707;
+  --panel: #0c0e0e;
+  --raised: #171a1a;
+  --line: #262a2a;
+  --bone: #e9ece4;
+  --dim: #a2a89f;
+  --faint: #7d837b;
+  --ink: #0a0c06;
+  --signal: #c6f432;
+  --cyan: #35d6ff;
+  --ember: #ff7a3d;
+  --violet: #a98bff;
+  --deep: #1a3dff;
+  --side: clamp(20px, 4.5vw, 64px);
+  --mono: Menlo, ui-monospace, "SF Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; background: var(--ground); -webkit-text-size-adjust: 100%; }
+body { font: 400 16px/1.5 Inter, system-ui, sans-serif; color: var(--bone); -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration: none; }
+i, .wordmark, .races span, .land, .pencil, .seeds { position: relative; display: block; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 2px; }
+::selection { background: var(--signal); color: var(--ink); }
+
+h1, h2 { font-weight: 600; text-wrap: balance; }
+h2 { font-size: clamp(36px, 4.6vw, 64px); line-height: 1.08; letter-spacing: -0.045em; }
+.say { margin-top: 12px; font-size: clamp(16px, 1.4vw, 18px); color: var(--dim); }
+section, footer, .hero { padding-inline: max(var(--side), (100vw - 1440px) / 2 + 64px); }
+section { padding-block: clamp(72px, 7vw, 112px); }
+
+/* The scene, and what is said over it */
+.hero { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: min(100svh, 1100px); overflow: hidden; }
+.land, .pencil { position: absolute; z-index: -1; inset: 0; }
+.pencil { animation: arrive 1100ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes arrive { from { translate: 22% -26%; opacity: 0; } }
+nav { display: flex; align-items: center; gap: 32px; padding-block: 28px; font-size: 15px; }
+.wordmark { width: clamp(180px, 20vw, 282px); aspect-ratio: 9.4; margin-right: auto; }
+.quiet, .get, .line { display: flex; align-items: center; border-radius: 3px; }
+.quiet { gap: 9px; height: 40px; padding: 0 14px; font-size: 14px; font-weight: 500; background: var(--raised); }
+.quiet i, .get i { width: 14px; height: 14px; }
+.quiet, .get, .line button, .jump, .end a { transition: background-color 90ms steps(3), color 120ms, scale 80ms; }
+.copy { margin-block: auto; padding-block: 40px; }
+h1 { font-size: clamp(46px, 7.2vw, 104px); line-height: 1; letter-spacing: -0.05em; }
+.copy p { width: min(460px, 100%); margin-block: 26px 30px; font-size: clamp(17px, 1.5vw, 20px); line-height: 1.45; text-wrap: balance; }
+.copy p, .facts { background: radial-gradient(closest-side, #060707 40%, #06070700) center / 130% 170%; }
+.ways { display: flex; flex-wrap: wrap; gap: 12px; }
+.get { gap: 12px; height: 52px; padding: 0 20px; font-weight: 600; color: var(--ink); background: var(--bone); }
+.line { gap: 14px; min-width: 0; min-height: 52px; padding: 7px 8px 7px 18px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-size: 14px; color: var(--bone); }
+.line b { font: 400 14px/1.5 var(--mono); color: var(--signal); }
+.line code { flex: 1; min-width: 0; font: 400 14px/1.5 var(--mono); overflow-wrap: anywhere; }
+.line button { height: 38px; min-width: 66px; padding: 0 12px; border: 0; border-radius: 2px; font: 600 13px Inter, sans-serif; color: var(--bone); background: var(--raised); cursor: pointer; white-space: nowrap; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 12px; padding-block: 24px 40px; list-style: none; }
+.facts li { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 6px; border-radius: 2px; font-size: 14px; font-weight: 600; color: var(--ink); background: var(--agent); }
+.facts i { width: 18px; height: 18px; }
+
+/* The numbers */
+.races { display: grid; gap: 22px; margin-top: clamp(40px, 5vw, 72px); }
+.races div { display: grid; grid-template-columns: 1fr auto; gap: 9px; font-weight: 500; }
+.races dd { font-variant-numeric: tabular-nums; }
+.races span { grid-column: 1 / -1; height: 40px; }
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; }
+.three p { color: var(--dim); text-wrap: pretty; }
+.three strong { display: block; margin-bottom: 6px; font-size: 20px; font-weight: 600; color: var(--bone); }
+.figures { margin-block: clamp(48px, 5.6vw, 80px); }
+.figures p { max-width: 320px; }
+.figures strong { margin-bottom: 8px; font-size: clamp(52px, 5vw, 72px); line-height: 1.1; letter-spacing: -0.04em; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; color: var(--dim); }
+tr > :first-child { width: 34%; }
+th, td { padding: 16px 16px 16px 0; font-weight: 400; vertical-align: top; }
+tbody tr { border-top: 1px solid var(--line); }
+thead th:nth-child(2), tbody td:nth-child(2) { font-weight: 600; color: var(--bone); }
+.note { max-width: 900px; margin-top: 56px; font-size: 13px; line-height: 1.6; color: #8b9189; }
+.note a, .end span:first-child a { text-decoration: underline; text-underline-offset: 3px; }
+
+/* The film */
+video { display: block; width: 100%; height: auto; margin-block: clamp(32px, 4vw, 56px) 40px; border-radius: 3px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+#parallel { padding-top: 24px; }
+
+/* The signal floods */
+footer { position: relative; isolation: isolate; overflow: hidden; padding-top: clamp(64px, 5.6vw, 80px); color: var(--ink); background: var(--signal); }
+footer :focus-visible { outline-color: var(--ink); }
+footer ::selection { background: var(--ink); color: var(--signal); }
+footer h2 { font-size: clamp(56px, 8.4vw, 120px); line-height: 1; letter-spacing: -0.05em; }
+.seeds { position: absolute; z-index: -1; top: 0; right: 0; width: min(51.4%, 900px); aspect-ratio: 740 / 410; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-block: clamp(64px, 7.6vw, 108px) 24px; }
+.two > div { display: flex; flex-direction: column; }
+.two .line { flex: 1; }
+h3 { margin-bottom: 14px; font-size: 16px; font-weight: 600; }
+footer p { font-size: 15px; }
+.end { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; margin-top: 64px; padding-block: 24px; border-top: 1px solid var(--ink); font-size: 15px; }
+.end span + span { display: flex; gap: 32px; }
+
+@media (hover: hover) {
+  .quiet:hover, .line button:hover { background: #2a2f2f; }
+  .get:hover { background: var(--signal); }
+  .jump:hover { color: var(--signal); }
+  .end a:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
+.quiet:active, .get:active, .line button:active { scale: 0.97; }
+
+/* Beside the button, the command would reach the pencil */
+@media (max-width: 1320px) {
+  .ways { flex-direction: column; align-items: flex-start; }
+}
+
+/* On a narrow page the pencil draws above the words, not behind them */
+@media (max-width: 900px) {
+  nav { gap: 20px; padding-block: 18px; }
+  .jump { display: none; }
+  .hero { min-height: 0; }
+  .pencil { inset: 40px 0 auto; height: 88vw; max-height: 620px; }
+  .land { top: 24vw; }
+  .copy { margin-block: 0; padding-block: min(78vw, 540px) 16px; }
+  .three, .two { grid-template-columns: 1fr; }
+  .three { gap: 28px; }
+  .figures p { display: grid; grid-template-columns: minmax(130px, 34%) 1fr; align-items: center; max-width: none; }
+  .figures strong { margin: 0; }
+  footer h2 { padding-top: 44vw; }
+  .seeds { width: 100%; }
+}
+
+/* A table of four columns does not fit a phone: a block for each row instead */
+@media (max-width: 680px) {
+  .ways > * { width: 100%; }
+  .get { justify-content: center; }
+  thead { position: absolute; clip-path: inset(50%); }
+  tbody tr { display: grid; grid-template-columns: 104px 1fr; padding-block: 16px; }
+  tbody th { grid-column: 1 / -1; width: auto; padding: 0 0 6px; color: var(--bone); font-weight: 600; }
+  tbody td { display: contents; }
+  tbody td::before { content: attr(data-of); color: #8b9189; }
+  .line { padding-left: 14px; gap: 10px; }
+  .line code, .line b { font-size: 12.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .pencil { animation: none; }
+  * { transition: none !important; }
+}
