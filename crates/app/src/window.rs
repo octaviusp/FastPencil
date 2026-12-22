@@ -303,9 +303,9 @@ impl View {
         let clip = viewer.clip.take();
         let (stale, wake) = (viewer.stale, viewer.wake());
         if let Ok(mut watched) = WATCHED.lock()
-            && !watched.iter().eq(viewer.docs.iter().map(|doc| &doc.path))
+            && !watched.iter().eq(viewer.watched())
         {
-            *watched = viewer.docs.iter().map(|doc| doc.path.clone()).collect();
+            *watched = viewer.watched().cloned().collect();
         }
         drop(viewer);
         if stale && let Some(link) = self.ivars().link.get() {
@@ -590,7 +590,6 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
         viewer.calm = calm();
     }
     files.iter().for_each(|file| viewer.open(file));
-    viewer.follow();
     let view = View::new(viewer, bench, started, mtm);
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
     let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size };
@@ -624,6 +623,9 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&menu(mtm)));
+    // The workspaces are looked through on another thread: macOS holds up whoever reads a folder
+    // of the person's until they allow it, and the window has to be there by then.
+    view.with(Viewer::follow);
     window.center();
     if measuring {
         // A measurement never takes the keyboard from what the person is doing.

@@ -34,6 +34,7 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/app` | The Metal viewer. `viewer.rs` is state, `paint.rs` a frame, `window.rs` AppKit |
 | `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
+| `crates/app/src/home.rs`, `thumbs.rs` | The designs of the start screen, and their pictures, drawn on a thread of their own |
 | `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |
 | `fixtures` | Designs the tests run on |
 | `scripts` | `install.sh` for a person, `bundle.sh` makes the app, `bench.py` compares with OpenPencil |
@@ -42,8 +43,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 
 - An edit changes only the fields it names. Unknown fields and other entries are copied as bytes.
 - Every op of a script applies or none does. Saves write beside the file, then rename.
-- The app never changes a design; all it makes is a new workspace with an empty one. The CLI holds the folder's lock
-  from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
+- The app never changes a design; all it makes is empty ones, under a name that is free, and workspaces. The CLI holds
+  the folder's lock from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
   sorted order. The workspace list has its own lock.
 - An edit that would leave a component inside itself, or remove one still shown, fails.
 - `edit --in <area>` changes nothing outside the area, whatever the script names.
@@ -52,6 +53,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 - A change of looks (fill, opacity, name) moves nothing. A test checks it in every fixture.
 - A pan or zoom changes a uniform and the marks; it never rebuilds the page or the panels.
 - Nothing is drawn while nothing changes.
+- The page is the file's last version the moment it is read; only its showing is paced (`crew::plan`, at most 8 s an
+  edit). What is left when the next edit comes is hurried, so the window never falls behind.
 - The CLI links only libSystem and libiconv. `coretext.rs` loads CoreText at its first call.
 - `live.rs` writes who works where to one small file on this Mac, and the app reads it. It is news, not data: a
   design is whole without it.

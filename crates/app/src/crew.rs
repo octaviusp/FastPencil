@@ -17,17 +17,30 @@ pub const STAY: Duration = Duration::from_secs(15 * 60);
 const PASSING: Duration = Duration::from_secs(150);
 /// One that gave the areas out, once their agents are at it.
 const HANDED: Duration = Duration::from_secs(4);
-/// After this long without a word nobody can say it still works.
-const QUIET: u64 = 40;
+/// After this long without a word nobody can say it still works. Agents think for a minute and
+/// more before a large edit.
+const QUIET: u64 = 90;
 /// How often the words about time change.
 const TICK: Duration = Duration::from_secs(5);
 /// The line around a layer just touched fades in this long.
 pub const GLOW: f32 = 1.1;
 /// What a change of state takes to show.
 pub const TURN: f32 = 0.7;
-/// From the event to the first layer, and the most that the walk over the rest may take.
+/// From the event to the first layer.
 const FIRST: f32 = 0.08;
-const WALK: f32 = 0.34;
+/// What a layer takes when there are few, and the most an edit may take, however large: agents
+/// send a whole screen at once, and it is drawn at a pace that can be watched.
+const HAND: f32 = 0.16;
+const LONGEST: f32 = 8.0;
+/// With less motion, all of it comes in about this long.
+const BRIEF: f32 = 0.34;
+/// What is left of an edit when the next one comes is done within this.
+const HURRY: f32 = 1.2;
+/// How long the name of the layer being drawn stays, to be read.
+pub const NAMED: f32 = 0.42;
+/// An idle hand rests this long, then goes from one thing it made to another.
+const REST: f32 = 1.4;
+const STROLL: f32 = 2.8;
 /// Stops nearer in time than this are passed by.
 const STOP: f32 = 0.09;
 /// How long a word for the work stays, and a light takes around its area, in seconds.
@@ -96,18 +109,66 @@ pub struct Status {
     pub age: f32,
 }
 
-/// When an agent that names these layers gets to each.
-pub fn walk(layers: &[String]) -> Vec<(u64, f32)> {
+/// The layers an agent goes to, and when it gets to each, in seconds.
+pub type Plan = Vec<(u64, f32)>;
+
+/// When an agent that names these layers gets to each, after what it has `left` to do.
+pub fn plan(left: Plan, layers: &[String], calm: bool) -> Plan {
+    let mut seen: std::collections::HashSet<u64> = left.iter().map(|(id, _)| *id).collect();
     let mut ids: Vec<u64> = layers.iter().filter_map(|id| select::parse_id(select::holder(id))).collect();
-    let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    let step = (WALK / ids.len().max(1) as f32).min(0.12);
-    ids.into_iter().enumerate().map(|(at, id)| (id, FIRST + at as f32 * step)).collect()
+    let count = ids.len().max(1) as f32;
+    let whole = if calm { BRIEF.min(count * 0.12) } else { LONGEST * (1.0 - (-count * HAND / LONGEST).exp()) };
+    let from = left.last().map_or(FIRST, |(_, at)| at + whole / count);
+    left.into_iter().chain(ids.into_iter().enumerate().map(|(at, id)| (id, from + at as f32 * whole / count))).collect()
 }
 
 impl Agent {
     pub fn color(&self) -> Rgba {
         COLORS[self.color % COLORS.len()]
+    }
+
+    /// What it has not got to yet, from now on.
+    pub fn pending(&self) -> impl Iterator<Item = (u64, f32)> {
+        let age = self.age();
+        self.touched.iter().filter(move |(_, at)| *at > age).map(move |(id, at)| (*id, at - age))
+    }
+
+    /// The same, in a hurry.
+    pub fn left_over(&self) -> Plan {
+        let last = self.touched.last().map_or(0.0, |(_, at)| at - self.age());
+        let pace = if last > HURRY { HURRY / last } else { 1.0 };
+        self.pending().map(|(id, at)| (id, at * pace)).collect()
+    }
+
+    /// Whether its last edit is still being drawn.
+    pub fn building(&self) -> bool {
+        self.touched.last().is_some_and(|(_, at)| self.age() < at + 0.2)
+    }
+
+    /// Seconds since its last edit was drawn.
+    pub fn rested(&self) -> f32 {
+        self.touched.last().map_or(f32::MAX, |(_, at)| self.age() - at)
+    }
+
+    /// It said so, and all it did has been drawn.
+    pub fn done(&self) -> bool {
+        self.state == State::Done && !self.building()
+    }
+
+    /// The layer its hand is at, or was at last.
+    pub fn at_layer(&self) -> Option<u64> {
+        let reached = self.touched.partition_point(|(_, at)| *at <= self.age());
+        self.touched.get(reached.saturating_sub(1)).map(|(layer, _)| *layer)
+    }
+
+    /// The layer to name as the one being drawn, and for how long it has been that.
+    pub fn drawing(&self) -> Option<(u64, f32)> {
+        let age = self.age();
+        let slot = (age / NAMED).floor() * NAMED;
+        // The first is named as soon as it is reached.
+        let at = self.touched.iter().rev().find(|(_, at)| *at <= slot.max(FIRST) && *at <= age).filter(|_| self.building())?;
+        Some((at.0, age - slot.max(at.1)))
     }
 
     pub fn is(&self, event: &Event) -> bool {
@@ -130,7 +191,7 @@ impl Agent {
 
     /// It came, and is not known to have finished.
     pub fn works(&self) -> bool {
-        matches!(self.state, State::Starting | State::Designing)
+        matches!(self.state, State::Starting | State::Designing) || self.state == State::Done && self.building()
     }
 
     pub fn quiet(&self) -> bool {
@@ -157,6 +218,10 @@ impl Agent {
         let still = |text: &str| Status { text: text.into(), ago: String::new(), age: self.turned() };
         match self.state {
             State::Waiting => still("Waiting for an agent"),
+            _ if self.building() && self.touched.len() > 2 => {
+                let reached = self.touched.len() - self.pending().count();
+                Status { text: format!("Drawing {reached} of {}", self.touched.len()), ago: String::new(), age: self.age() }
+            }
             State::Done => still("Done"),
             _ if self.quiet() => still(&format!("No activity for {ago}")),
             State::Starting => still("Reading the brief"),
@@ -192,7 +257,9 @@ impl Agent {
         }
         let then = Instant::now().checked_sub(event.age()).unwrap_or_else(Instant::now);
         if self.state != event.state {
-            (self.state, self.since) = (event.state, then);
+            // It is done once what it did has been drawn.
+            let drawn = self.touched.last().filter(|_| event.state == State::Done && self.building()).map(|(_, at)| self.walked + Duration::from_secs_f32(at + 0.2));
+            (self.state, self.since) = (event.state, drawn.map_or(then, |drawn| drawn.max(then)));
         }
         self.seen = then;
         if event.who != self.who && !live::HOSTS.contains(&event.who.as_str()) {
@@ -232,7 +299,28 @@ impl Agent {
             }
             (from, left) = (to, arrives);
         }
-        from
+        if self.way.is_empty() { from } else { self.stroll(age - left) }
+    }
+
+    /// Where an idle hand is, this long after its work: it looks over what it made.
+    fn stroll(&self, idle: f32) -> Point {
+        let spot = |leg: usize| if leg == 0 { self.way.len() - 1 } else { hashed((self.color, leg)) as usize % self.way.len() };
+        let Some(last) = self.way.last() else { return Point::ZERO };
+        // It stops where it is once nobody can say it works.
+        let on = (idle.min(QUIET as f32) - REST) / STROLL;
+        if on <= 0.0 {
+            return last.1;
+        }
+        let (a, b) = (self.way[spot(on as usize)].1, self.way[spot(on as usize + 1)].1);
+        let t = f64::from((on.fract() * STROLL / 1.1).min(1.0));
+        let line = b - a;
+        a + line * (t * t * (3.0 - 2.0 * t)) + Vec2::new(-line.y, line.x) * (0.08 * (t * std::f64::consts::PI).sin())
+    }
+
+    /// How long ago an idle hand came to rest on something, in seconds.
+    pub fn looked(&self) -> Option<f32> {
+        let on = (self.age() - self.way.last()?.0 - REST) / STROLL;
+        Some(on.fract() * STROLL - 1.1).filter(|since| on > 0.0 && *since > 0.0 && self.busy())
     }
 
     /// Sets out for the stops or, `calm`, is at the last one.
@@ -319,7 +407,7 @@ pub fn summary(crew: &[Agent], file: Option<&Path>) -> String {
         (count(&Agent::busy), "designing"),
         (count(&Agent::quiet), "quiet"),
         (count(&|agent| agent.state == State::Waiting), "waiting"),
-        (count(&|agent| agent.state == State::Done), "done"),
+        (count(&Agent::done), "done"),
     ];
     parts.iter().filter(|(count, _)| *count > 0).map(|(count, name)| format!("{count} {name}")).collect::<Vec<_>>().join(", ")
 }
@@ -361,10 +449,10 @@ mod tests {
         let mut event = told(State::Designing, "Claude", "1:2");
         hear(&mut crew, &event);
         assert!(crew[0].busy() && WORDS.contains(&crew[0].status().text.as_str()));
-        event.when -= 41_000;
+        event.when -= 91_000;
         hear(&mut crew, &event);
         assert!(!crew[0].busy());
-        assert_eq!((crew[0].status().text.as_str(), summary(&crew, None).as_str()), ("No activity for 40 s", "1 quiet"));
+        assert_eq!((crew[0].status().text.as_str(), summary(&crew, None).as_str()), ("No activity for 1 min", "1 quiet"));
         // Its area is offered again, then done.
         hear(&mut crew, &told(State::Waiting, "Claude", "1:2"));
         assert_eq!(summary(&crew, None), "1 waiting");
@@ -383,6 +471,31 @@ mod tests {
         hear(&mut crew, &told(State::Waiting, "Claude", "1:2"));
         hear(&mut crew, &told(State::Done, "Claude", "1:2"));
         assert!(handed(&crew, &crew[0]));
+    }
+
+    #[test]
+    fn a_large_edit_is_drawn_at_a_pace_to_watch_and_the_next_one_hurries_it() {
+        let ids = |from: usize, count: usize| (from..from + count).map(|id| format!("1:{id}")).collect::<Vec<_>>();
+        let ends = |plan: &Plan| plan.last().unwrap().1;
+        let (few, many, huge) = (plan(Vec::new(), &ids(1, 3), false), plan(Vec::new(), &ids(1, 116), false), plan(Vec::new(), &ids(1, 400), false));
+        assert!(ends(&few) < 0.6 && ends(&many) > 5.0 && ends(&huge) < LONGEST + FIRST);
+        assert!(ends(&plan(Vec::new(), &ids(1, 400), true)) < 0.5);
+        let mut crew = Vec::new();
+        let mut event = told(State::Designing, "Claude", "");
+        event.layers = ids(1, 116);
+        let agent = find(&mut crew, &event, Point::ZERO);
+        agent.hear(&event);
+        agent.go([(0.1, Point::ZERO)], false);
+        agent.touched = many;
+        assert!(agent.building() && agent.status().text.starts_with("Drawing "));
+        // It said it was done while it was still being drawn.
+        agent.hear(&told(State::Done, "Claude", ""));
+        assert!(agent.busy() && !agent.done());
+        let next = plan(agent.left_over(), &ids(100, 40), false);
+        assert_eq!(next.len(), 139);
+        assert!(next.windows(2).all(|pair| pair[0].1 <= pair[1].1) && next[115].1 < HURRY + 0.1);
+        agent.touched.clear();
+        assert!(agent.done() && !agent.busy());
     }
 
     #[test]

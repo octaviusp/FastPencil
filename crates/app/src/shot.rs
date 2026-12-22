@@ -72,6 +72,11 @@ pub struct Sheet<'a> {
 impl<'a> Sheet<'a> {
     /// With the images that `nodes` show, or all of them.
     pub fn new(gpu: &'a Gpu, file: &FigFile, page: &'a Page, nodes: &[u32]) -> Result<Self, String> {
+        Self::with(gpu, file, page, nodes, 4096)
+    }
+
+    /// As [`Self::new`], with images no larger than `most` pixels.
+    pub fn with(gpu: &'a Gpu, file: &FigFile, page: &'a Page, nodes: &[u32], most: usize) -> Result<Self, String> {
         let scene = scene::build(file, page, &mut scene::Glyphs::default());
         let mut upload = gpu.upload(&scene).ok_or("out of graphics memory")?;
         let several = nodes.len() != 1;
@@ -81,7 +86,7 @@ impl<'a> Sheet<'a> {
             used[scene.words[prim.paint as usize] as usize] = true;
         }
         for (at, hash) in scene.images.iter().enumerate().filter(|(at, _)| used[*at]) {
-            let pixels = file.image(hash).and_then(|data| images::decode(&data, 4096));
+            let pixels = file.image(hash).and_then(|data| images::decode(&data, most));
             if let Some(texture) = pixels.and_then(|pixels| images::upload(gpu, &pixels)) {
                 upload.set_image(at, texture);
             }
@@ -110,6 +115,11 @@ impl<'a> Sheet<'a> {
             further
         });
         self.print(self.around(nodes).ok_or("nothing to draw")?, &spans, [0.0; 4], scale)
+    }
+
+    /// All that shows in a part of the page.
+    pub fn part(&self, rect: kurbo::Rect, scale: f64) -> Result<Pixels, String> {
+        self.print(rect, std::slice::from_ref(&(0..usize::MAX)), [0.0; 4], scale)
     }
 
     fn print(&self, rect: kurbo::Rect, spans: &[std::ops::Range<usize>], clear: [f32; 4], scale: f64) -> Result<Pixels, String> {

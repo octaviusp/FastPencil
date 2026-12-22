@@ -39,6 +39,7 @@ impl Stage {
     fn play(&mut self, time: Duration) -> Result<(), String> {
         let start = Instant::now();
         while start.elapsed() < time {
+            self.loader.take(&mut self.viewer);
             self.viewer.follow();
             self.viewer.animate();
             std::thread::sleep(Duration::from_millis(4));
@@ -76,6 +77,10 @@ impl Stage {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(400) {
             self.loader.take(&mut self.viewer);
+            if self.viewer.active.is_none() {
+                // The start screen is found on another thread.
+                self.viewer.follow();
+            }
             self.viewer.animate();
             self.frame()?;
             std::thread::sleep(Duration::from_millis(8));

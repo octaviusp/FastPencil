@@ -41,6 +41,8 @@ pub struct Kept {
     glyphs: Glyphs,
     icons: HashMap<Icon, Outline>,
     lines: HashMap<(String, u32, bool), Rc<Line>>,
+    /// Placements of pictures, by name and size.
+    pictures: HashMap<(String, [u32; 2]), u32>,
     scene: Scene,
 }
 
@@ -48,6 +50,7 @@ pub struct Ui<'a, A> {
     canvas: Canvas<'a>,
     icons: &'a mut HashMap<Icon, Outline>,
     lines: &'a mut HashMap<(String, u32, bool), Rc<Line>>,
+    pictures: &'a mut HashMap<(String, [u32; 2]), u32>,
     pub hits: Vec<(Box4, A)>,
     pub mouse: (f64, f64),
 }
@@ -60,12 +63,12 @@ impl Kept {
         }
         // Names seen once would otherwise pile up; every outline is made again when needed.
         if self.scene.words.len() > 1 << 20 {
-            (self.glyphs, self.icons, self.scene.words) = Default::default();
+            (self.glyphs, self.icons, self.pictures, self.scene.words, self.scene.images) = Default::default();
         }
         let mut scene = std::mem::take(&mut self.scene);
         scene.prims.clear();
         scene.clips.clear();
-        Ui { canvas: Canvas::new(scene, &mut self.glyphs), icons: &mut self.icons, lines: &mut self.lines, hits: Vec::new(), mouse }
+        Ui { canvas: Canvas::new(scene, &mut self.glyphs), icons: &mut self.icons, lines: &mut self.lines, pictures: &mut self.pictures, hits: Vec::new(), mouse }
     }
 
     pub fn end(&mut self, scene: Scene) -> &Scene {
@@ -107,8 +110,9 @@ impl<A> Ui<'_, A> {
         self.canvas.shadow(rect, radius, blur, color);
     }
 
-    pub fn light(&mut self, rect: Box4, radius: f32, turn: f32, shine: f32, color: Rgba) {
-        self.canvas.light(rect, radius, turn, shine, color);
+    #[allow(clippy::too_many_arguments)]
+    pub fn light(&mut self, rect: Box4, radius: f32, turn: f32, shine: f32, color: Rgba, clip: u32) {
+        self.canvas.light(rect, radius, turn, shine, color, clip);
     }
 
     /// A surface that floats over the canvas.
@@ -132,6 +136,18 @@ impl<A> Ui<'_, A> {
         }
     }
 
+    /// The picture of that name over a box, once it is there.
+    pub fn picture(&mut self, name: &str, rect: Box4, radius: f32, clip: u32) {
+        let size = [rect[2] - rect[0], rect[3] - rect[1]];
+        let key = (name.to_owned(), size.map(f32::to_bits));
+        let placed = self.pictures.get(&key).copied().unwrap_or_else(|| {
+            let placed = self.canvas.picture(name, size);
+            self.pictures.insert(key, placed);
+            placed
+        });
+        self.canvas.image(placed, (rect[0], rect[1]), size, radius, clip);
+    }
+
     fn line(&mut self, text: &str, size: f32, bold: bool) -> Rc<Line> {
         let key = (text.to_owned(), size.to_bits(), bold);
         if let Some(line) = self.lines.get(&key) {
@@ -150,9 +166,9 @@ impl<A> Ui<'_, A> {
     }
 
     /// One line on its way somewhere, which need not sit on whole points.
-    pub fn text_at(&mut self, text: &str, x: f32, middle: f32, size: f32, color: Rgba) {
+    pub fn text_at(&mut self, text: &str, x: f32, middle: f32, size: f32, color: Rgba, clip: u32) {
         let line = self.line(text, size, false);
-        self.canvas.line(&line, x.into(), f64::from(middle + size * 0.355), color, ALL);
+        self.canvas.line(&line, x.into(), f64::from(middle + size * 0.355), color, clip);
     }
 
     /// One line centered on `middle`, cut with an ellipsis past `room`; the width it took.

@@ -757,12 +757,12 @@ impl<'a> Canvas<'a> {
     }
 
     /// Two lights that run along a box's edge, `turn` of the way around.
-    pub fn light(&mut self, rect: [f32; 4], radius: f32, turn: f32, shine: f32, color: Rgba) {
+    pub fn light(&mut self, rect: [f32; 4], radius: f32, turn: f32, shine: f32, color: Rgba, within: u32) {
         let [x0, y0, x1, y1] = rect;
         let paint = (pack(color), 0, 1.0);
         // Only the four edges are drawn: what is between them costs nothing.
         for strip in [[x0 - shine, y0 - shine, x1 + shine, y0 + shine], [x0 - shine, y1 - shine, x1 + shine, y1 + shine], [x0 - shine, y0 + shine, x0 + shine, y1 - shine], [x1 - shine, y0 + shine, x1 + shine, y1 - shine]] {
-            let clip = self.clip(strip, 0.0, u32::MAX);
+            let clip = self.clip(strip, 0.0, within);
             self.build.push(Self::spot(Affine::IDENTITY, clip), kind::LIGHT, rect, [radius; 4], [turn, shine], 0, paint);
         }
     }
@@ -783,15 +783,24 @@ impl<'a> Canvas<'a> {
         self.build.push(spot, kind::SHAPE, rect4(outline.1), [0.0; 4], [0.0; 2], outline.0, (pack(color), 0, 1.0));
     }
 
-    /// An image that fills a box, by its place in the scene's list.
-    pub fn image(&mut self, rect: [f32; 4], radius: f32, image: u32, clip: u32) {
-        let words = &mut self.build.scene.words;
-        let at = words.len() as u32;
-        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-        words.extend([image, 0]);
-        words.extend([w, h, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(f32::to_bits));
-        let spot = Self::spot(Affine::translate((f64::from(rect[0]), f64::from(rect[1]))), clip);
-        self.build.push(spot, kind::BOX, [0.0, 0.0, w, h], [radius; 4], [0.0; 2], 0, (at, 2, 1.0));
+    /// Stores how the image of that name fills a box of a size, to draw with [`Self::image`] in
+    /// any frame that continues this scene.
+    pub fn picture(&mut self, name: &str, [w, h]: [f32; 2]) -> u32 {
+        let scene = &mut self.build.scene;
+        let image = scene.images.iter().position(|known| known == name).unwrap_or_else(|| {
+            scene.images.push(name.to_owned());
+            scene.images.len() - 1
+        });
+        let at = scene.words.len() as u32;
+        scene.words.extend([image as u32, 0]);
+        scene.words.extend([w, h, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(f32::to_bits));
+        at
+    }
+
+    /// A stored image, with its corner at a point.
+    pub fn image(&mut self, picture: u32, (x, y): (f32, f32), [w, h]: [f32; 2], radius: f32, clip: u32) {
+        let spot = Self::spot(Affine::translate((f64::from(x), f64::from(y))), clip);
+        self.build.push(spot, kind::BOX, [0.0, 0.0, w, h], [radius; 4], [0.0; 2], 0, (picture, 2, 1.0));
     }
 
     /// One line of shaped glyphs from its baseline.

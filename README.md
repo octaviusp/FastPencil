@@ -42,9 +42,10 @@ The file is all they share. Agents change it through the CLI; the app only reads
 
 ## In the window
 
-- **Watch.** Each agent has an artist's name, a color and a cursor that goes to the layers it changes. A light runs around its screen while it works, and turns into a check when it is done. **Follow** keeps the work in view. With Reduce Motion on in macOS, nothing moves.
+- **Watch.** Each agent has an artist's name, a color and a cursor that goes to the layers it changes. An edit is drawn layer by layer, with its lines, names and sizes, even when the agent sent a whole screen at once. A light runs around its screen while it works, and turns into a check when it is done. **Follow** keeps the work in view, and goes close when one agent works alone. With Reduce Motion on in macOS, nothing moves.
+- **Start.** The start screen shows every design of your workspaces, which are named folders, as it looks now. A light runs around those an agent is working on, with who it is and what it does. `⌘N` or **New canvas** makes an empty one, ready for your agent.
 - **Move.** Scroll or pinch, or hold the space bar and drag. `⇧1` fits everything, `⇧2` what you picked.
-- **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`); workspaces, which are named folders of designs, are on the start screen, where **New workspace** makes one.
+- **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`).
 - **Pick.** Click a screen, and double-click to go inside it. `⇧` click or drag a box for several; `⌘A` picks all.
 - **Take it.** `⌘C` copies a PNG, `⌥⌘C` its React code, and `⇧⌘C` a reference that tells an agent which layer you mean. `⌘E` exports a PNG of each thing you picked.
 

@@ -22,7 +22,7 @@ fn change(path: &Path, script: &str) {
     let mut file = fastpencil_core::FigFile::open(path).unwrap();
     let index = &file.doc.index;
     let page = guid_string(index.records[index.pages[0]].guid);
-    edit::run(&mut file, &script.replace("PAGE", &page)).unwrap();
+    fastpencil_core::edit::run(&mut file, &script.replace("PAGE", &page)).unwrap();
     file.save(path).unwrap();
 }
 
@@ -460,4 +460,228 @@ fn edits_read_on_another_thread_all_arrive_with_who_made_them() {
     assert!(viewer.toast.is_some() && rang.recv_timeout(Duration::from_millis(200)).is_err());
     std::fs::remove_file(live).unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+/// Draws the window as it is, with what the loader brings.
+fn paint(viewer: &mut Viewer, painter: &mut crate::paint::Painter, loader: &crate::paint::Loader) {
+    let target = crate::gpu::texture(&viewer.gpu.device, 2880, 1800, false, objc2_metal::MTLTextureUsage::RenderTarget, objc2_metal::MTLStorageMode::Private).unwrap();
+    let commands = objc2_metal::MTLCommandQueue::commandBuffer(&*viewer.gpu.queue).unwrap();
+    painter.paint(viewer, loader, &commands, &target);
+}
+
+/// A start screen with one workspace, which is the folder of these designs.
+fn shelf(viewer: &mut Viewer, dir: &Path, files: &[&PathBuf]) {
+    let design = |path: &&PathBuf| home::Design { path: (*path).clone(), name: "x".into(), modified: crate::doc::modified(path) };
+    viewer.projects = vec![Project { name: "w".into(), dir: dir.to_owned(), files: files.iter().map(design).collect() }];
+    viewer.looked = true;
+    viewer.refresh();
+}
+
+#[test]
+fn a_card_shows_its_design_and_draws_it_again_when_it_changes() {
+    let path = design("card");
+    let (ring, rang) = std::sync::mpsc::channel();
+    let loader = crate::paint::Loader::new(move || _ = ring.send(()));
+    let mut painter = crate::paint::Painter::default();
+    let mut viewer = Viewer::new(Gpu::new().unwrap());
+    viewer.resized(1440.0, 900.0, 2.0);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        shelf(&mut viewer, path.parent().unwrap(), &[&path]);
+        paint(&mut viewer, &mut painter, &loader);
+        // Asked for once, however often it is laid out meanwhile.
+        viewer.refresh();
+        paint(&mut viewer, &mut painter, &loader);
+        rang.recv_timeout(Duration::from_secs(20)).unwrap();
+        loader.take(&mut viewer);
+        paint(&mut viewer, &mut painter, &loader);
+        assert!(rang.recv_timeout(Duration::from_millis(100)).is_err());
+        let thumb = &viewer.album.thumbs[&path];
+        assert!(thumb.texture.is_some() && thumb.boards.iter().all(|(_, rect)| rect.x0 >= -1e-6 && rect.x1 <= 1.0 + 1e-6 && rect.y0 >= -1e-6 && rect.y1 <= 1.0 + 1e-6));
+        seen.push(thumb.boards.len());
+        change(&path, "new frame Late in PAGE x=0 y=0 w=300 h=300 fill=#FF0000");
+    }
+    assert_eq!(seen[1], seen[0] + 1);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_start_screen_says_who_works_on_what_is_not_open() {
+    let path = design("away");
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let loader = crate::paint::Loader::new(|| {});
+    let mut painter = crate::paint::Painter::default();
+    let mut viewer = Viewer::new(Gpu::new().unwrap());
+    viewer.resized(1440.0, 900.0, 2.0);
+    viewer.tail = Some(Tail::new(live.clone()));
+    viewer.open(&path);
+    // Closed by the person: an agent's work does not open it again, and still shows.
+    viewer.act(Action::CloseTab(0));
+    shelf(&mut viewer, path.parent().unwrap(), &[&path]);
+    paint(&mut viewer, &mut painter, &loader);
+    assert!(!viewer.animate());
+    let board = id(&path, "Board");
+    tell(&live, State::Designing, &path, Some(&board), &[]);
+    // Nobody works on a file that is not there.
+    tell(&live, State::Designing, Path::new("/nowhere/x.fig"), None, &[]);
+    viewer.follow();
+    assert!(viewer.docs.is_empty() && viewer.crew.len() == 1 && viewer.crew[0].busy());
+    shelf(&mut viewer, path.parent().unwrap(), &[&path]);
+    paint(&mut viewer, &mut painter, &loader);
+    // Lights alone, at half the frames.
+    viewer.hand = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    assert!(viewer.animate() && viewer.pace() < 61.0);
+    viewer.calm = true;
+    assert!(!viewer.animate());
+    // To where it works, in one click.
+    viewer.act(Action::Agent(0));
+    assert!(viewer.doc().is_some() && viewer.crew.len() == 1 && viewer.crew[0].board == select::parse_id(&board));
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_click_makes_an_empty_canvas_where_it_says() {
+    let dir = std::env::temp_dir().join(format!("fastpencil-ghost-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let loader = crate::paint::Loader::new(|| {});
+    let mut painter = crate::paint::Painter::default();
+    let mut viewer = Viewer::new(Gpu::new().unwrap());
+    viewer.resized(1440.0, 900.0, 2.0);
+    shelf(&mut viewer, &dir, &[]);
+    paint(&mut viewer, &mut painter, &loader);
+    let ghost = viewer.hits.iter().find(|(_, action)| *action == Action::Canvas(Some(dir.clone()))).expect("a place for a new one").0;
+    click(&mut viewer, (f64::from(ghost[0]) + 40.0, f64::from(ghost[1]) + 40.0), 1);
+    let first = viewer.doc().unwrap().path.clone();
+    assert!(first.parent() == Some(&dir) && viewer.doc().unwrap().whole().is_none());
+    // The next one goes beside it.
+    viewer.key(Key::Char('n'), Mods { command: true, ..Mods::default() });
+    let second = viewer.doc().unwrap().path.clone();
+    assert!(second.parent() == Some(&dir) && second != first && viewer.docs.len() == 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_large_edit_is_drawn_layer_by_layer_and_another_one_does_not_spill_it() {
+    let path = design("build");
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = open(&path);
+    viewer.along = true;
+    viewer.tail = Some(Tail::new(live.clone()));
+    let layers = |from: usize| (from..from + 30).map(|at| format!("new rect Spot{at} in Board x={} y=300 w=8 h=8 fill=#FF0000", at * 9)).collect::<Vec<_>>().join("; ");
+    let ids = |from: usize| (from..from + 30).map(|at| id(&path, &format!("Spot{at}"))).collect::<Vec<_>>();
+    let add = |viewer: &mut Viewer, from: usize| {
+        change(&path, &layers(from));
+        tell(&live, State::Designing, &path, None, &ids(from).iter().map(String::as_str).collect::<Vec<_>>());
+        viewer.follow();
+    };
+    // How much of the page shows, as the window would draw it now.
+    let shown = |viewer: &mut Viewer| {
+        let spots: Vec<u32> = (0..60).filter_map(|at| viewer.doc().unwrap().page.nodes.iter().position(|node| node.name == format!("Spot{at}"))).map(|at| at as u32).collect();
+        let doc = viewer.doc().unwrap();
+        spots.iter().filter(|&&node| !doc.waits(node)).count()
+    };
+    add(&mut viewer, 0);
+    let agent = &viewer.crew[0];
+    assert!(agent.building() && agent.status().text == "Drawing 0 of 30" && viewer.pace() > 100.0);
+    assert_eq!(shown(&mut viewer), 0);
+    std::thread::sleep(Duration::from_millis(600));
+    let before = shown(&mut viewer);
+    assert!(before > 0 && before < 30, "{before}");
+    // The rest of the first goes on in its order, and the second one comes after it.
+    add(&mut viewer, 30);
+    let after = shown(&mut viewer);
+    assert!((before..before + 6).contains(&after), "{before} then {after}");
+    assert_eq!(viewer.crew.len(), 1);
+    // Said to be done, it still draws.
+    tell(&live, State::Done, &path, None, &[]);
+    viewer.follow();
+    assert!(viewer.crew[0].building() && !viewer.crew[0].done());
+    // With less motion all of it is there.
+    viewer.calm = true;
+    add(&mut viewer, 60);
+    assert!(viewer.doc().unwrap().motion.is_none());
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn an_empty_page_waits_for_its_agent_and_goes_with_it() {
+    let path = std::env::temp_dir().join(format!("fastpencil-arrive-{}.fig", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    fastpencil_core::FigFile::create(&path).unwrap();
+    let path = path.canonicalize().unwrap();
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = Viewer::new(Gpu::new().unwrap());
+    viewer.resized(1440.0, 900.0, 2.0);
+    viewer.tail = Some(Tail::new(live.clone()));
+    viewer.open(&path);
+    assert!(viewer.arriving().is_none() && !viewer.animate());
+    // There was nothing to look at, so a hand on the trackpad did not take the view.
+    viewer.wheel(10.0, 10.0, false);
+    tell(&live, State::Designing, &path, None, &[]);
+    viewer.follow();
+    assert!(viewer.arriving().is_some() && viewer.animate());
+    let mut painter = crate::paint::Painter::default();
+    let loader = crate::paint::Loader::new(|| {});
+    paint(&mut viewer, &mut painter, &loader);
+    change(&path, "new page Screens; new frame One in Screens w=400 h=300 fill=#FFFFFF");
+    tell(&live, State::Designing, &path, None, &[&id(&path, "One")]);
+    viewer.follow();
+    paint(&mut viewer, &mut painter, &loader);
+    assert!(viewer.along && viewer.arriving().is_none() && viewer.doc().unwrap().page.name == "Screens" && viewer.doc().unwrap().whole().is_some());
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_card_of_what_is_picked_is_over_the_agents() {
+    let path = design("over");
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = open(&path);
+    viewer.calm = true;
+    viewer.tail = Some(Tail::new(live.clone()));
+    let mut painter = crate::paint::Painter::default();
+    let loader = crate::paint::Loader::new(|| {});
+    let board = viewer.doc().unwrap().page.nodes.iter().position(|node| node.name == "Board").unwrap() as u32;
+    // The board ends in the middle of the card, so the light around it would cross the card.
+    viewer.docs[0].selection = vec![board];
+    let at = viewer.docs[0].at;
+    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 700.0, zoom: 0.2 });
+    let mut card = |viewer: &mut Viewer| {
+        let target = crate::gpu::texture(&viewer.gpu.device, 2880, 1800, false, objc2_metal::MTLTextureUsage::RenderTarget, objc2_metal::MTLStorageMode::Shared).unwrap();
+        let commands = objc2_metal::MTLCommandQueue::commandBuffer(&*viewer.gpu.queue).unwrap();
+        painter.paint(viewer, &loader, &commands, &target);
+        objc2_metal::MTLCommandBuffer::commit(&*commands);
+        objc2_metal::MTLCommandBuffer::waitUntilCompleted(&*commands);
+        let pixels = crate::gpu::read(&target, 2880, 1800);
+        let (rect, _) = viewer.mark_hits.iter().find(|(_, action)| *action == Action::Nothing).unwrap();
+        let [x0, y0, x1, y1] = rect.map(|side| side as usize * 2);
+        // Past the round corners.
+        let rows: Vec<u8> = (y0 + 4..y1 - 4).flat_map(|y| pixels[(y * 2880 + x0 + 26) * 4..(y * 2880 + x1 - 26) * 4].to_vec()).collect();
+        (*rect, rows)
+    };
+    let (rect, alone) = card(&mut viewer);
+    let edge = corners_of(&viewer, board);
+    assert!(edge[0] > rect[0] + 20.0 && edge[2] < rect[2] - 20.0, "{edge:?} {rect:?}");
+    tell(&live, State::Designing, &path, None, &[&id(&path, "Board")]);
+    viewer.follow();
+    assert_eq!(viewer.crew.len(), 1);
+    viewer.docs[0].selection = vec![board];
+    viewer.docs[0].cameras[at] = Some(Camera { x: 600.0, y: 700.0, zoom: 0.2 });
+    let (_, together) = card(&mut viewer);
+    let changed = alone.chunks(4).zip(together.chunks(4)).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, 0, "pixels of the card with an agent's light in them");
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+fn corners_of(viewer: &Viewer, node: u32) -> [f32; 4] {
+    let rect = viewer.to_screen(bounds(&viewer.doc().unwrap().page, node));
+    [rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32]
 }

@@ -40,13 +40,13 @@ impl Reader {
         let found = wake.clone();
         std::thread::spawn(move || {
             while looks.recv().is_ok() {
-                // Agents ask at every edit: once for all that asked, and not over and over.
-                std::thread::sleep(PAUSE);
                 looks.try_iter().for_each(drop);
                 if find.send(home::projects()).is_err() {
                     return;
                 }
                 found();
+                // Agents ask at every edit: once for all that asked, and not over and over.
+                std::thread::sleep(PAUSE);
             }
         });
         // One thread, which keeps the text it has laid out from one version to the next.

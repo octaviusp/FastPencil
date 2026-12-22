@@ -37,6 +37,11 @@ pub struct Read {
 }
 
 impl Read {
+    /// Whether nothing was written since it was read.
+    pub fn is_last(&self) -> bool {
+        !self.file.changed_on_disk()
+    }
+
     /// With the page that has the id `shown` or, without one there, the first with something on it.
     pub fn new(path: &Path, shown: Option<u64>) -> Result<Self> {
         let file = FigFile::open_kept(path)?;
@@ -84,6 +89,8 @@ pub struct Doc {
     /// The file is not there any more; this is its last version.
     pub gone: bool,
     still: Still,
+    /// The layers of the page by their id, but for those inside copies.
+    places: HashMap<u64, u32>,
     /// The last edit on its way in.
     pub motion: Option<Motion>,
 }
@@ -106,7 +113,7 @@ impl Doc {
     pub fn open(path: &Path, gpu: &Gpu) -> Result<Self> {
         let Read { file, pages, components, at, page, scene, still } = Read::new(path, None)?;
         let cameras = vec![None; file.doc.index.pages.len()];
-        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, motion: None };
+        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, places: HashMap::new(), motion: None };
         doc.draw(&scene, gpu);
         Ok(doc)
     }
@@ -118,6 +125,7 @@ impl Doc {
     /// Uploads the page.
     fn draw(&mut self, scene: &Scene, gpu: &Gpu) {
         self.motion = None;
+        self.places = self.page.nodes.iter().zip(0..).filter(|(node, _)| !node.inside).map(|(node, at)| (node.guid, at)).collect();
         let old = std::mem::take(&mut self.images);
         self.images = shown(scene);
         let before = self.upload.take();
@@ -162,6 +170,11 @@ impl Doc {
         }
     }
 
+    /// A layer on the page shown.
+    pub fn place(&self, guid: u64) -> Option<u32> {
+        self.places.get(&guid).copied()
+    }
+
     /// A layer's name, on whatever page it is.
     pub fn name(&self, guid: u64) -> Option<String> {
         let record = self.file.doc.index.find(guid)?;
@@ -184,15 +197,21 @@ impl Doc {
 
     /// Sends the GPU the frame of an edit that is still coming in. The last one is the page.
     pub fn step(&mut self, gpu: &Gpu) {
-        let (Some(motion), Some(upload)) = (&self.motion, self.upload.as_mut()) else { return };
+        let (Some(motion), Some(upload)) = (&mut self.motion, self.upload.as_mut()) else { return };
         let age = motion.age();
         if age < motion.length {
             let (prims, clips) = motion.frame(&self.still, age);
-            gpu.redraw(upload, &prims, &clips);
+            gpu.redraw(upload, prims, clips);
         } else {
             gpu.redraw(upload, &self.still.prims, &self.still.clips);
             self.motion = None;
         }
+    }
+
+    /// Whether a layer is still to be drawn.
+    #[cfg(test)]
+    pub fn waits(&self, node: u32) -> bool {
+        self.motion.as_ref().is_some_and(|motion| motion.enters(node) && motion.waits(node, &self.still))
     }
 
     /// Whether the page and the area an agent works on are still there.
@@ -221,7 +240,7 @@ impl Doc {
             (read.page, read.scene, read.still) = drawn(&read.file, at)?;
         }
         // An edit that lands on another goes on from what is on screen.
-        let frame = self.motion.as_ref().map(|motion| motion.frame(&self.still, motion.age()));
+        let frame = self.motion.as_mut().map(|motion| motion.frame(&self.still, motion.age())).map(|(prims, clips)| (prims.to_vec(), clips.to_vec()));
         let picked = self.targets();
         let camera = |at: usize| (0..self.cameras.len()).find(|&old| self.page_guid(old) == page_guid(&read.file, at)).and_then(|old| self.cameras[old]);
         let cameras = (0..read.file.doc.index.pages.len()).map(camera).collect();
@@ -356,11 +375,14 @@ mod tests {
         let reload = |doc: &mut Doc| doc.accept(Read::new(&path, Some(doc.page.guid)).unwrap(), &gpu, Some(&HashMap::new())).unwrap();
         change(&path, "set Card w=300 fill=#0000FF; rm Gone; new text Title in Card text=Hello");
         reload(&mut doc);
-        let motion = doc.motion.as_ref().expect("something moves");
+        let (motion, still) = (doc.motion.as_mut().expect("something moves"), &doc.still);
         let width = |prims: &[scene::Prim]| prims[0].rect[2];
-        let (first, last) = (motion.frame(&doc.still, 0.0), motion.frame(&doc.still, motion.length));
-        assert!((width(&first.0) - 200.0).abs() < 0.01 && first.0.last().unwrap().opacity == 0.0);
-        assert!(last.0 == doc.still.prims && last.1 == doc.still.clips);
+        let first = motion.frame(still, 0.0).0;
+        assert!((width(first) - 200.0).abs() < 0.01 && first.last().unwrap().opacity == 0.0);
+        let half = motion.frame(still, 0.1).0;
+        assert!(width(half) > 200.0 && width(half) < 300.0);
+        let last = motion.frame(still, motion.length);
+        assert!(last.0 == still.prims && last.1 == still.clips);
         assert_eq!(motion.gone.len(), 1);
         assert!(motion.length < 0.8);
         // Nothing changed, so nothing moves.

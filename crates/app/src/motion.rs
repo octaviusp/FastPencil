@@ -15,8 +15,11 @@ use crate::doc::bounds;
 const ENTER: f32 = 0.30;
 const MORPH: f32 = 0.34;
 const LETTER: f32 = 0.10;
-/// The longest a text takes to be typed.
-const TYPING: f32 = 0.22;
+/// Between one letter typed and the next, and the longest a whole text takes.
+const KEY: f32 = 0.028;
+const TYPING: f32 = 0.6;
+/// The outline of a new layer is drawn this long before the layer fills it.
+const LEAD: f32 = 0.12;
 
 /// A page as it was drawn, kept to compare the next one with.
 #[derive(Default, Clone)]
@@ -99,9 +102,16 @@ struct Move {
 
 pub struct Motion {
     began: Instant,
+    /// By when each starts. Those before `first` are over.
     moves: Vec<Move>,
+    first: usize,
     clips: Vec<(u32, f32, Clip)>,
+    /// The page as it stands: a frame changes only what moves in it.
+    prims: Vec<Prim>,
+    shown: Vec<Clip>,
     pub length: f32,
+    /// The layers that were not there before, as they lie on the page.
+    entering: HashSet<u32>,
     /// Where layers were that are gone.
     pub gone: Vec<Rect>,
 }
@@ -158,6 +168,7 @@ impl Motion {
         let mut pivots: Vec<Point> = Vec::with_capacity(page.nodes.len());
         let mut moves = Vec::new();
         let mut clips: HashMap<u32, (f32, Clip)> = HashMap::new();
+        let mut entering = HashSet::new();
         let mut own: Vec<Vec<u32>> = vec![Vec::new(); page.nodes.len()];
         for (prim, owner) in new.owners.iter().enumerate() {
             own[*owner as usize].push(prim as u32);
@@ -169,14 +180,17 @@ impl Motion {
             pivots.push(if node.inside { pivots[above] } else { new.boxes[at].center() });
             let prims = &own[at];
             let before = known.get(&new.keys[at]);
+            if before.is_none_or(|(_, was)| !was.is_empty() && was.iter().all(|&from| old.prims[from as usize].opacity == 0.0)) {
+                entering.insert(at as u32);
+            }
             let same_text = before.is_some_and(|(was, _)| old.texts[*was] == new.texts[at]);
             if node.kind == Kind::Text && !same_text {
-                let step = (TYPING / prims.len().max(1) as f32).min(0.03);
+                let step = (TYPING / prims.len().max(1) as f32).min(KEY);
                 moves.extend(prims.iter().enumerate().map(|(letter, &prim)| Move { prim, start: start[at] + 0.04 + letter as f32 * step, how: How::Letter }));
                 continue;
             }
             let Some((_, was)) = before else {
-                moves.extend(prims.iter().map(|&prim| Move { prim, start: start[at], how: How::Enter(pivots[at]) }));
+                moves.extend(prims.iter().map(|&prim| Move { prim, start: start[at] + LEAD, how: How::Enter(pivots[at]) }));
                 continue;
             };
             for (place, &prim) in prims.iter().enumerate() {
@@ -213,40 +227,62 @@ impl Motion {
         }
         let length = moves.iter().map(|one| one.start + one.how.takes()).chain(clips.values().map(|(start, _)| start + MORPH)).fold(MORPH, f32::max);
         let clips = clips.into_iter().map(|(at, (start, from))| (at, start, from)).collect();
-        Some(Self { began: Instant::now(), moves, clips, length, gone })
+        moves.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut prims = new.prims.clone();
+        moves.iter().for_each(|one| one.set(new, &mut prims, 0.0));
+        Some(Self { began: Instant::now(), moves, first: 0, clips, prims, shown: new.clips.clone(), length, entering, gone })
+    }
+
+    pub fn enters(&self, node: u32) -> bool {
+        self.entering.contains(&node)
+    }
+
+    /// Whether nothing of a layer has started to show.
+    #[cfg(test)]
+    pub fn waits(&self, node: u32, still: &Still) -> bool {
+        let age = self.age();
+        self.moves.iter().filter(|one| still.owners[one.prim as usize] == node).all(|one| one.start > age)
     }
 
     pub fn age(&self) -> f32 {
         self.began.elapsed().as_secs_f32()
     }
 
-    /// The primitives as they stand `age` seconds in.
-    pub fn frame(&self, still: &Still, age: f32) -> (Vec<Prim>, Vec<Clip>) {
-        let (mut prims, mut clips) = (still.prims.clone(), still.clips.clone());
-        for one in &self.moves {
-            let prim = &mut prims[one.prim as usize];
-            let t = ((age - one.start) / one.how.takes()).clamp(0.0, 1.0);
-            match &one.how {
-                How::Letter => prim.opacity *= t,
-                How::From(from) => *prim = between(from, prim, ease(t)),
-                How::Enter(pivot) => {
-                    prim.opacity *= (t * 2.5).min(1.0);
-                    let scale = 0.9 + 0.1 * spring(t);
-                    prim.matrix = prim.matrix.map(|value| value * scale);
-                    let pivot = [pivot.x as f32, pivot.y as f32];
-                    prim.offset = std::array::from_fn(|axis| pivot[axis] + (prim.offset[axis] - pivot[axis]) * scale);
-                }
+    /// The primitives as they stand `age` seconds in, which only grows. What has not started
+    /// waits as it was, so a frame costs what moves and not what is there.
+    pub fn frame(&mut self, still: &Still, age: f32) -> (&[Prim], &[Clip]) {
+        for one in self.moves[self.first..].iter().take_while(|one| one.start <= age) {
+            one.set(still, &mut self.prims, ((age - one.start) / one.how.takes()).clamp(0.0, 1.0));
+        }
+        self.first += self.moves[self.first..].iter().take_while(|one| one.start + one.how.takes() <= age).count();
+        for (at, start, from) in &self.clips {
+            let (t, to, clip) = (ease((age - start) / MORPH), &still.clips[*at as usize], &mut self.shown[*at as usize]);
+            clip.bounds = mixed(from.bounds, to.bounds, t);
+            clip.inverse = mixed(from.inverse, to.inverse, t);
+            clip.offset = mixed(from.offset, to.offset, t);
+            clip.rect = mixed(from.rect, to.rect, t);
+            clip.radii = mixed(from.radii, to.radii, t);
+        }
+        (&self.prims, &self.shown)
+    }
+}
+
+impl Move {
+    /// Puts its primitive where it is `t` of the way.
+    fn set(&self, still: &Still, prims: &mut [Prim], t: f32) {
+        let mut prim = still.prims[self.prim as usize];
+        match &self.how {
+            How::Letter => prim.opacity *= t,
+            How::From(from) => prim = between(from, &prim, ease(t)),
+            How::Enter(pivot) => {
+                prim.opacity *= (t * 2.5).min(1.0);
+                let scale = 0.9 + 0.1 * spring(t);
+                prim.matrix = prim.matrix.map(|value| value * scale);
+                let pivot = [pivot.x as f32, pivot.y as f32];
+                prim.offset = std::array::from_fn(|axis| pivot[axis] + (prim.offset[axis] - pivot[axis]) * scale);
             }
         }
-        for (at, start, from) in &self.clips {
-            let (t, clip) = (ease((age - start) / MORPH), &mut clips[*at as usize]);
-            clip.bounds = mixed(from.bounds, clip.bounds, t);
-            clip.inverse = mixed(from.inverse, clip.inverse, t);
-            clip.offset = mixed(from.offset, clip.offset, t);
-            clip.rect = mixed(from.rect, clip.rect, t);
-            clip.radii = mixed(from.radii, clip.radii, t);
-        }
-        (prims, clips)
+        prims[self.prim as usize] = prim;
     }
 }
 

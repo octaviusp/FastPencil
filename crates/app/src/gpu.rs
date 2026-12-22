@@ -69,6 +69,13 @@ impl Upload {
         self.textures.get(at).cloned().flatten()
     }
 
+    /// Puts a texture in a place that has another, or none.
+    pub fn renew_image(&mut self, at: usize, texture: &Texture) {
+        if !self.textures[at].as_ref().is_some_and(|known| std::ptr::eq(&raw const **known, &raw const **texture)) {
+            self.set_image(at, texture.clone());
+        }
+    }
+
     pub fn set_image(&mut self, at: usize, texture: Texture) {
         // SAFETY: the buffer holds a handle for each texture, and `at` is one of them.
         unsafe { self.images.contents().cast::<MTLResourceID>().add(at).write(texture.gpuResourceID()) };

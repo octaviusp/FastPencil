@@ -8,16 +8,17 @@ use std::time::{Duration, Instant};
 
 use fastpencil_core::live::{self, Event, Tail};
 use fastpencil_core::page::NONE;
-use fastpencil_core::{edit, edit::Target, select};
+use fastpencil_core::{edit::Target, select};
 use kurbo::{Point, Rect};
 
-use crate::crew::{self, Agent};
+use crate::crew::{self, Agent, Plan};
 use crate::doc::{Doc, Read, bounds};
 use crate::gpu::{Camera, Gpu};
 use crate::home::{self, Project};
 use crate::palette::{Palette, Scope};
 use crate::reader::{Done, Reader};
 use crate::shot::{self, Sheet};
+use crate::thumbs::{Album, Card};
 use crate::ui::Box4;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +44,8 @@ pub enum Action {
     CopyPrompt,
     /// Makes a workspace by this name and opens its first design.
     Workspace(String),
+    /// Makes an empty design and opens it: in this folder or, with none, beside the one shown.
+    Canvas(Option<PathBuf>),
     ZoomIn,
     ZoomOut,
     ZoomFull,
@@ -80,6 +83,7 @@ pub enum Clip {
     Text(String),
 }
 
+pub const COPIED: &str = "Copied: paste it to your agent and say what you want";
 const UNREAD: &str = "Could not read the new version";
 
 /// A button held down on the canvas: a click until it travels, then a box that picks what it
@@ -99,6 +103,12 @@ pub struct Viewer {
     pub docs: Vec<Doc>,
     pub active: Option<usize>,
     pub projects: Vec<Project>,
+    /// Whether the workspaces were looked through, and whether that was asked for.
+    pub looked: bool,
+    asked: bool,
+    /// The designs of the start screen that are in view, and their pictures.
+    pub cards: Vec<Card>,
+    pub album: Album,
     pub size: (f64, f64),
     pub scale: f64,
     pub hover: Option<u32>,
@@ -137,10 +147,16 @@ pub struct Viewer {
     /// Files whose tab the person closed: agents do not open those again.
     closed: Vec<PathBuf>,
     press: Option<Press>,
-    glide: Option<(Camera, Camera, Instant)>,
+    glide: Option<(Camera, Camera, Instant, Duration)>,
+    /// The view went close to what is being drawn, and goes back when that is over.
+    close_up: bool,
 }
 
 const GLIDE: Duration = Duration::from_millis(220);
+/// The view on its way to where the work is, which nobody asked for: slow enough to follow.
+const FOLLOW: Duration = Duration::from_millis(900);
+/// How long after the last layer the view goes back to all of the page.
+const BACK: f32 = 2.5;
 /// What an agent told longer ago than this is no news to show as it comes in.
 const RECENT: Duration = Duration::from_secs(20);
 const TOAST: Duration = Duration::from_millis(2600);
@@ -158,7 +174,11 @@ impl Viewer {
             gpu,
             docs: Vec::new(),
             active: None,
-            projects: home::projects(),
+            projects: Vec::new(),
+            looked: false,
+            asked: false,
+            cards: Vec::new(),
+            album: Album::default(),
             size: (1280.0, 800.0),
             scale: 2.0,
             hover: None,
@@ -186,6 +206,7 @@ impl Viewer {
             closed: Vec::new(),
             press: None,
             glide: None,
+            close_up: false,
         }
     }
 
@@ -197,7 +218,7 @@ impl Viewer {
         self.docs.get_mut(self.active?)
     }
 
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         (self.stale, self.panels_stale) = (true, true);
     }
 
@@ -255,19 +276,24 @@ impl Viewer {
     }
 
     fn glide_to(&mut self, camera: Camera) {
+        self.close_up = false;
+        self.glide_in(camera, GLIDE);
+    }
+
+    fn glide_in(&mut self, camera: Camera, time: Duration) {
         if self.calm {
             self.glide = None;
             return self.set_camera(camera);
         }
-        self.glide = Some((self.camera(), camera, Instant::now()));
+        self.glide = Some((self.camera(), camera, Instant::now(), time));
         self.stale = true;
     }
 
     /// Moves what is in motion; whether something still is.
     pub fn animate(&mut self) -> bool {
-        if let Some((from, to, start)) = self.glide {
-            let t = (start.elapsed().as_secs_f64() / GLIDE.as_secs_f64()).min(1.0);
-            let eased = 1.0 - (1.0 - t).powi(4);
+        if let Some((from, to, start, time)) = self.glide {
+            let t = (start.elapsed().as_secs_f64() / time.as_secs_f64()).min(1.0);
+            let eased = if time == GLIDE { 1.0 - (1.0 - t).powi(4) } else { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) };
             // Zoom is even in its logarithm; the point that stays put keeps the move straight.
             let zoom = (from.zoom.ln() + (to.zoom.ln() - from.zoom.ln()) * eased).exp();
             let share = if (to.zoom - from.zoom).abs() < 1e-9 { eased } else { (zoom - from.zoom) / (to.zoom - from.zoom) };
@@ -291,6 +317,12 @@ impl Viewer {
             self.ticked = Instant::now();
             self.refresh();
         }
+        if self.close_up && self.along && !self.here().any(|agent| agent.building() || agent.rested() < BACK) {
+            self.close_up = false;
+            if let Some(whole) = self.doc().and_then(Doc::whole) {
+                self.glide_in(self.fitted(whole, 1.0), FOLLOW);
+            }
+        }
         let working = self.coming() || self.lit();
         self.stale |= working;
         self.glide.is_some() || working
@@ -306,9 +338,25 @@ impl Viewer {
         self.doc().is_some_and(|doc| doc.motion.is_some()) || self.here().any(Agent::moving)
     }
 
-    /// Whether lights run around the work of someone on this page.
+    /// Whether lights run around the work of someone on this page, or on a card of the start screen.
     fn lit(&self) -> bool {
-        !self.calm && self.here().any(Agent::busy)
+        let carded = |agent: &Agent| self.cards.iter().any(|card| card.wanted.path == agent.file);
+        !self.calm
+            && match self.doc() {
+                Some(_) => self.here().any(Agent::busy) || self.arriving().is_some(),
+                None => self.crew.iter().any(|agent| agent.busy() && carded(agent)),
+            }
+    }
+
+    /// Who is about to draw on the empty page shown, as far as anyone can tell.
+    pub fn arriving(&self) -> Option<&Agent> {
+        let doc = self.doc().filter(|doc| doc.whole().is_none())?;
+        self.crew.iter().filter(|agent| agent.file == doc.path && agent.busy()).max_by_key(|agent| agent.seen)
+    }
+
+    /// The person takes the view, where there is something to look at.
+    fn let_go(&mut self) {
+        self.along &= self.doc().is_some_and(|doc| doc.whole().is_none());
     }
 
     /// The frames a second worth drawing: all there are for what the person moves and for edits,
@@ -316,6 +364,13 @@ impl Viewer {
     pub fn pace(&self) -> f32 {
         let moving = self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming();
         if moving || !self.lit() { 120.0 } else { 60.0 }
+    }
+
+    /// What to tell the changes of: the files in tabs and, on the start screen, all it shows.
+    pub fn watched(&self) -> impl Iterator<Item = &PathBuf> {
+        let home = self.active.is_none();
+        let cards = self.cards.iter().filter(move |_| home).map(|card| &card.wanted.path);
+        self.docs.iter().map(|doc| &doc.path).chain(cards).chain(self.projects.iter().filter(move |_| home).map(|project| &project.dir))
     }
 
     /// When the toast or an agent on screen should go, for a window that otherwise sleeps.
@@ -366,7 +421,7 @@ impl Viewer {
     fn recall(&mut self, at: usize) {
         let mut past = self.tail.as_ref().map(Tail::past).unwrap_or_default();
         past.retain(|event| event.file == self.docs[at].path && event.age() < crew::STAY);
-        past.iter().for_each(|event| self.walk(at, event));
+        past.iter().for_each(|event| self.walk(at, event, crew::plan(Vec::new(), &event.layers, self.calm || event.age() >= RECENT)));
     }
 
     fn show_tab(&mut self, at: usize) {
@@ -445,16 +500,28 @@ impl Viewer {
             Action::CopyCode => self.copy_code(),
             Action::CopyPrompt => {
                 self.clip = self.doc().map(|doc| Clip::Text(prompt(&doc.path)));
-                self.say("Copied: paste it to your agent and say what you want");
+                self.say(COPIED);
             }
             Action::Workspace(name) => match home::create(&name) {
                 Ok(file) => {
-                    self.projects = home::projects();
                     self.open(&file);
+                    self.look();
                     self.say(format!("Workspace {name} is ready for your agent"));
                 }
                 Err(error) => self.say(error),
             },
+            Action::Canvas(dir) => {
+                let dir = dir.or_else(|| Some(self.doc()?.path.parent()?.to_path_buf()));
+                match home::canvas(dir.as_deref()) {
+                    Ok(file) => {
+                        self.open(&file);
+                        self.look();
+                        let (name, dir) = (file.file_name().unwrap_or_default().to_string_lossy(), file.parent().map(home::short).unwrap_or_default());
+                        self.say(format!("{name} is new in {dir}"));
+                    }
+                    Err(error) => self.say(format!("Could not make a canvas: {error}")),
+                }
+            }
             Action::ZoomIn => self.zoom_step(1.5),
             Action::ZoomOut => self.zoom_step(1.0 / 1.5),
             Action::ZoomFull => self.zoom_step(1.0 / self.camera().zoom),
@@ -517,7 +584,7 @@ impl Viewer {
             self.show_page(page);
         }
         let doc = &self.docs[at];
-        let Some(node) = edit::locate(&doc.file, &doc.page, &guid.into()) else { return };
+        let Some(node) = doc.place(guid) else { return };
         let camera = self.fitted(bounds(&doc.page, node), 1.0);
         if doc.cameras[page].is_none() {
             self.set_camera(camera);
@@ -621,9 +688,10 @@ impl Viewer {
 
     /// Looks for the designs of the start screen again, away from the frame where there is a reader.
     fn look(&mut self) {
+        self.asked = true;
         match &mut self.reader {
             Some(reader) => reader.look(),
-            None => self.projects = home::projects(),
+            None => (self.projects, self.looked) = (home::projects(), true),
         }
         self.refresh();
     }
@@ -633,12 +701,12 @@ impl Viewer {
         let mut events = self.tail.as_mut().map(Tail::news).unwrap_or_default();
         // What was told before the window opened counts for who is where, while it is recent.
         events.retain(|event| event.age() < crew::STAY);
-        if self.active.is_none() {
-            self.look();
-        }
+        // What a look found is no reason for another.
         if let Some(projects) = self.reader.as_mut().and_then(Reader::projects) {
-            self.projects = projects;
+            (self.projects, self.looked) = (projects, true);
             self.refresh();
+        } else if self.active.is_none() || !self.asked {
+            self.look();
         }
         events.iter().filter(|event| event.age() < RECENT).for_each(|event| self.welcome(&event.file));
         self.told.extend(events);
@@ -666,6 +734,12 @@ impl Viewer {
             if self.reader.as_ref().is_some_and(|reader| reader.busy(&path)) {
                 continue;
             }
+            if let Some(done) = &mut fresh
+                && done.read.as_ref().is_ok_and(|read| read.is_last())
+            {
+                // There is no later version, so all that was told is about this one.
+                done.since = u64::MAX;
+            }
             let failed = fresh.as_ref().is_some_and(|fresh| fresh.read.is_err());
             self.take_in(at, fresh);
             if failed || self.reader.is_none() {
@@ -679,8 +753,15 @@ impl Viewer {
                 self.take_in(at, None);
             }
         }
-        // Files that are not open are heard of again when they are.
-        self.told.retain(|event| self.docs.iter().any(|doc| doc.path == event.file));
+        // Files that are not open are heard of again when they are. Until then their cards say who
+        // works on them.
+        let open = |file: &Path| self.docs.iter().any(|doc| doc.path == file);
+        let (told, away): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.told).into_iter().partition(|event| open(&event.file));
+        self.told = told;
+        for event in away.iter().filter(|event| event.file.exists()) {
+            crew::find(&mut self.crew, event, Point::ZERO).hear(event);
+            self.refresh();
+        }
         if !std::mem::replace(&mut self.heard, true)
             && let Some(at) = self.active
         {
@@ -697,9 +778,15 @@ impl Viewer {
         let mine = |event: &Event| event.file == *path && since.is_none_or(|since| event.when <= since);
         let (told, later): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.told).into_iter().partition(mine);
         self.told = later;
+        let plans = self.plans(&told);
         let mut starts: HashMap<u64, f32> = HashMap::new();
-        for (layer, start) in told.iter().filter(|event| event.age() < RECENT).flat_map(|event| crew::walk(&event.layers)) {
-            starts.entry(layer).and_modify(|known| *known = known.min(start)).or_insert(start);
+        let mut reach = |(layer, start): (u64, f32)| _ = starts.entry(layer).and_modify(|known: &mut f32| *known = known.min(start)).or_insert(start);
+        plans.iter().flatten().copied().for_each(&mut reach);
+        let news = !starts.is_empty();
+        // What others are still drawing goes on as it was.
+        let mut coming = starts.clone();
+        for (layer, start) in self.crew.iter().filter(|agent| agent.file == self.docs[at].path).flat_map(Agent::pending) {
+            coming.entry(layer).or_insert(start);
         }
         let active = self.active == Some(at);
         if let Some(fresh) = fresh {
@@ -707,7 +794,7 @@ impl Viewer {
                 self.hover = None;
             }
             // What nobody sees need not move.
-            let moves = (active && !self.calm).then_some(&starts);
+            let moves = (active && !self.calm).then_some(&coming);
             // They name the layers of the version before.
             self.mark_hits.clear();
             match fresh.read.and_then(|read| self.docs[at].accept(read, &self.gpu, moves)) {
@@ -719,10 +806,10 @@ impl Viewer {
                 Err(error) => self.say(format!("{UNREAD}: {error}")),
             }
         }
-        if active && self.along && !starts.is_empty() {
+        if active && self.along && news {
             self.turn_to(at, &told, &starts);
         }
-        told.iter().for_each(|event| self.walk(at, event));
+        told.iter().zip(plans).for_each(|(event, plan)| self.walk(at, event, plan));
         self.settle(at);
         if active && self.along && !told.is_empty() {
             // One may have come to an area on another page, with nothing drawn yet.
@@ -733,6 +820,22 @@ impl Viewer {
             self.go_along(at);
         }
         self.place();
+    }
+
+    /// When each agent gets to the layers of what it told, one after what is left of the other.
+    fn plans(&self, told: &[Event]) -> Vec<Plan> {
+        let mut made: Vec<Plan> = Vec::with_capacity(told.len());
+        for (at, event) in told.iter().enumerate() {
+            if event.layers.is_empty() || event.age() >= RECENT {
+                made.push(Vec::new());
+                continue;
+            }
+            let same = |other: &Event| other.file == event.file && other.area == event.area && (event.area.is_some() || other.who == event.who);
+            let before = (0..at).rev().find(|&other| same(&told[other]) && !made[other].is_empty()).map(|other| made[other].clone());
+            let left = before.unwrap_or_else(|| self.crew.iter().find(|agent| agent.is(event)).map(Agent::left_over).unwrap_or_default());
+            made.push(crew::plan(left, &event.layers, self.calm));
+        }
+        made
     }
 
     /// Lets go of the agents whose page or area went away, and of the places that did.
@@ -767,7 +870,12 @@ impl Viewer {
         self.docs.push(doc);
         self.recall(self.docs.len() - 1);
         if self.active.is_none() && self.palette.is_none() {
-            self.show_tab(self.docs.len() - 1);
+            let at = self.docs.len() - 1;
+            self.show_tab(at);
+            let coming: HashMap<u64, f32> = self.crew.iter().filter(|agent| agent.file == path).flat_map(Agent::pending).collect();
+            if !self.calm && !coming.is_empty() {
+                self.docs[at].enter(&coming);
+            }
         }
         self.refresh();
     }
@@ -806,15 +914,22 @@ impl Viewer {
         self.refresh();
     }
 
-    /// Sends an agent's cursor over the layers of its edit.
-    fn walk(&mut self, at: usize, event: &Event) {
+    /// Sends an agent's cursor over the layers of its edit, by its plan.
+    fn walk(&mut self, at: usize, event: &Event, plan: Plan) {
         let doc = &self.docs[at];
         let view = self.view().center();
         let start = if self.active == Some(at) { self.to_page(view.x, view.y) } else { Point::ZERO };
-        let find = |guid: u64| edit::locate(&doc.file, &doc.page, &guid.into());
+        let find = |guid: u64| doc.place(guid);
         let area = event.area.as_deref().and_then(select::parse_id);
         let area_node = area.and_then(find);
-        let touched = crew::walk(&event.layers);
+        if event.layers.is_empty()
+            && let Some(agent) = self.crew.iter_mut().find(|agent| agent.is(event) && agent.building())
+        {
+            // It has a word to say while its hand is still at it.
+            agent.hear(event);
+            return self.refresh();
+        }
+        let touched = if plan.is_empty() { crew::plan(plan, &event.layers, true) } else { plan };
         // On a layer, near its end: where a hand that draws it would let go.
         let on = |node: u32| {
             let rect = bounds(&doc.page, node);
@@ -855,7 +970,7 @@ impl Viewer {
         let Some(doc) = self.active.map(|at| &self.docs[at]) else { return };
         let here = doc.page.guid;
         for agent in self.crew.iter_mut().filter(|agent| agent.file == doc.path && agent.page == here && agent.placed != here) {
-            if let Some(node) = agent.board.and_then(|board| edit::locate(&doc.file, &doc.page, &board.into())) {
+            if let Some(node) = agent.board.and_then(|board| doc.place(board)) {
                 agent.go([(0.0, head(bounds(&doc.page, node)))], true);
                 agent.touched.clear();
                 agent.placed = here;
@@ -863,18 +978,40 @@ impl Viewer {
         }
     }
 
-    /// Keeps the work in view: the whole page once something of it falls outside.
+    /// The view on the boards of a large edit, while one agent alone draws it.
+    fn near(&self) -> Option<Camera> {
+        let doc = self.doc()?;
+        let mut busy = self.here().filter(|agent| agent.busy());
+        let (Some(agent), None) = (busy.next(), busy.next()) else { return None };
+        agent.touched.last().filter(|(_, last)| *last > 1.0 && agent.building())?;
+        doc.cameras[doc.at]?;
+        let boards: std::collections::BTreeSet<u64> = agent.touched.iter().filter_map(|(layer, _)| doc.board_of(*layer)).collect();
+        let work = boards.into_iter().filter_map(|board| doc.place(board)).map(|node| bounds(&doc.page, node)).reduce(|a, b| a.union(b))?;
+        Some(self.fitted(work, 1.0))
+    }
+
+    /// Keeps the work in view: close to what is being drawn when that takes a while and nobody
+    /// else is at work, else the whole page once something of it falls outside.
     fn go_along(&mut self, at: usize) {
+        if let Some(to) = self.near() {
+            let goal = self.glide.map_or_else(|| self.camera(), |(_, to, ..)| to);
+            if (goal.x - to.x).abs().max((goal.y - to.y).abs()) > 4.0 || (goal.zoom / to.zoom).ln().abs() > 0.01 {
+                self.glide_in(to, FOLLOW);
+            }
+            self.close_up = true;
+            return;
+        }
         let doc = &self.docs[at];
         let (Some(whole), Some(_)) = (doc.whole(), doc.cameras[doc.at]) else { return };
         let mine = |agent: &&Agent| agent.file == doc.path && agent.page == doc.page.guid;
         let touched = self.crew.iter().filter(mine).flat_map(|agent| agent.touched.iter());
-        let nodes = touched.filter_map(|(layer, _)| edit::locate(&doc.file, &doc.page, &(*layer).into()));
+        let nodes = touched.filter_map(|(layer, _)| doc.place(*layer));
         let Some(work) = nodes.map(|node| bounds(&doc.page, node)).reduce(|a, b| a.union(b)) else { return };
         let (shown, view) = (self.to_screen(work), self.clear());
         let inside = shown.x0 >= view.x0 && shown.y0 >= view.y0 && shown.x1 <= view.x1 && shown.y1 <= view.y1;
         if !inside {
-            self.glide_to(self.fitted(whole, 1.0));
+            self.close_up = false;
+            self.glide_in(self.fitted(whole, 1.0), FOLLOW);
         }
     }
 
@@ -883,7 +1020,10 @@ impl Viewer {
         let Some(agent) = self.crew.get(at) else { return };
         let (page, spot) = (agent.page, agent.at());
         let area = agent.board;
-        let Some(tab) = self.docs.iter().position(|doc| doc.path == agent.file) else { return };
+        let Some(tab) = self.docs.iter().position(|doc| doc.path == agent.file) else {
+            let file = agent.file.clone();
+            return self.open(&file);
+        };
         if self.active != Some(tab) {
             self.show_tab(tab);
         }
@@ -893,7 +1033,7 @@ impl Viewer {
             self.first_view();
         }
         let doc = &self.docs[tab];
-        let node = area.and_then(|area| edit::locate(&doc.file, &doc.page, &area.into()));
+        let node = area.and_then(|area| doc.place(area));
         let rect = node.map_or_else(|| Rect::from_center_size(spot, (900.0, 600.0)), |node| bounds(&doc.page, node));
         let camera = self.fitted(rect, 1.0);
         self.along = false;
@@ -901,9 +1041,9 @@ impl Viewer {
     }
 
     fn zoom_step(&mut self, factor: f64) {
-        self.along = false;
+        self.let_go();
         let center = self.view().center();
-        let camera = self.glide.map_or_else(|| self.camera(), |(_, to, _)| to);
+        let camera = self.glide.map_or_else(|| self.camera(), |(_, to, ..)| to);
         self.glide_to(zoomed(camera, factor, center.x, center.y));
     }
 
@@ -950,13 +1090,15 @@ impl Viewer {
         if zoom {
             return self.pinch((dy * 0.01).exp());
         }
-        (self.glide, self.along) = (None, false);
+        self.glide = None;
+        self.let_go();
         let camera = self.camera();
         self.set_camera(Camera { x: camera.x + dx, y: camera.y + dy, ..camera });
     }
 
     pub fn pinch(&mut self, factor: f64) {
-        (self.glide, self.along) = (None, false);
+        self.glide = None;
+        self.let_go();
         let (x, y) = self.mouse;
         self.set_camera(zoomed(self.camera(), factor, x, y));
     }
@@ -1018,7 +1160,7 @@ impl Viewer {
         }
         let by = to - std::mem::replace(&mut press.last, to);
         if press.pan {
-            self.along = false;
+            self.let_go();
             return self.set_camera(Camera { x: camera.x + by.x, y: camera.y + by.y, ..camera });
         }
         let (from, kept) = (press.from, press.kept.clone().unwrap_or_default());
@@ -1073,6 +1215,7 @@ impl Viewer {
                 'e' => Action::Export,
                 'k' | 'p' | 'f' => Action::Find(Scope::All),
                 'o' => Action::Ask,
+                'n' => Action::Canvas(None),
                 '0' => Action::ZoomFull,
                 '=' | '+' => Action::ZoomIn,
                 '-' => Action::ZoomOut,

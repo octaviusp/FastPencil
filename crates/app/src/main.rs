@@ -16,6 +16,7 @@ mod panels;
 mod reader;
 mod script;
 mod shot;
+mod thumbs;
 mod ui;
 mod viewer;
 mod window;

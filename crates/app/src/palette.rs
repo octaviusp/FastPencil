@@ -164,6 +164,7 @@ fn choices(viewer: &Viewer, scope: Scope) -> Vec<Choice> {
             list.push(choice(file.name.as_str(), project.name.as_str(), Icon::Folder, Action::Open(file.path.clone())));
         }
     }
+    list.push(choice("New canvas", "⌘N", Icon::Plus, Action::Canvas(None)));
     list.push(choice("Add folder or open file…", "⌘O", Icon::Plus, Action::Ask));
     list
 }
