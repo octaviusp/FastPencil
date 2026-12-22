@@ -66,7 +66,7 @@ impl Run<'_, '_> {
         Ok(set.map_or_else(Vec::new, |set| set.axes.into_iter().map(|axis| axis.name).collect()))
     }
 
-    /// The component a query names, its variant chosen by the pairs that name an axis.
+    /// The component a query names, alone or after its page, its variant chosen by the pairs that name an axis.
     fn component(&self, query: &str, pairs: &[&Word]) -> Result<(u64, String)> {
         let list = components::list(self.edit.file)?;
         let id = select::parse_id(query).or_else(|| self.made_as(query));
@@ -74,6 +74,9 @@ impl Run<'_, '_> {
         let mut found: Vec<&components::Component> = list.iter().filter(|c| Some(c.guid) == id || c.name == query).collect();
         if found.is_empty() {
             found = list.iter().filter(|c| select::fold(&c.name) == folded || c.variants.iter().any(|variant| Some(variant.guid) == id)).collect();
+        }
+        if found.is_empty() {
+            found = list.iter().filter(|c| select::ends_path(&select::fold(&format!("{}/{}", c.page_name, c.name)), &folded)).collect();
         }
         let component = match found[..] {
             [one] => one,

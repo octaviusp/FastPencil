@@ -27,14 +27,19 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/core/src/file.rs`, `kiwi.rs` | Open, patch and save a `.fig` |
 | `crates/core/src/edit.rs`, `edit/` | The edit language, auto layout, instances that follow components. `edit/ops/`: a file for each kind of op. `edit/ops/follow.rs`: saved values that follow a token |
 | `crates/core/src/page.rs`, `scene.rs` | A page resolved, then as GPU primitives |
+| `crates/core/src/gradient.rs`, `acts.rs` | What fills, `hover`, `press`, `enter` and `loop` say, read and written |
+| `crates/core/src/rig.rs` | Where each layer lies and how it looks at a moment: pure, the same in the window, a shot and a film |
+| `crates/core/src/shader.rs`, `shaders/` | GLSL turned into Metal line by line, and the 29 programs that come with it |
 | `crates/core/src/workspace.rs` | Named folders of designs, for the CLI and the app |
 | `crates/core/src/lint.rs`, `edit/ops/meant.rs` | What shows wrong in a design, and the words of other tools that errors translate |
 | `crates/core/src/media.rs` | What a picture, GIF or video is and how large, by its first bytes; downloads |
 | `crates/core/src/live.rs` | Tells the viewer who works where |
 | `crates/core/src/highlight.rs`, `cli/src/marked.rs` | What the person highlighted: a list the window writes and `--highlight` reads |
-| `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates |
+| `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates. `code/tailwind.rs` turns declarations into classes, `code/cascade.rs` sees that the right one wins |
 | `crates/cli` | Arguments, teams, output. `src/help.txt` is the contract |
 | `crates/app` | The Metal viewer. `viewer.rs` is state, `paint.rs` a frame, `window.rs` AppKit |
+| `crates/app/src/stage.rs`, `program.metal` | Draws a page: layers drawn apart, what is behind glass, blends, and programs compiled off the main thread |
+| `crates/app/src/life.rs` | What moves on the page shown: how far each hover, press, entrance and loop has gone |
 | `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
 | `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | Things dropped and pasted: read and put in the design, where they go, what the person does, and how it looks |
@@ -71,6 +76,11 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 - Nothing a frame under way reads is written again: buffers and the table of textures are new when they change. Else the
   GPU faults, and macOS then ignores every later frame of the window. `--bench` tells the frames refused.
 - What moves (videos, lights) stops when nobody sees the window, and with Reduce Motion on.
+- An act changes a pose, a few numbers a layer: a frame of motion rebuilds no scene, and at rest nothing is drawn.
+- A shader is compiled and drawn once, in a process of its own, before its design is saved. In the window, one that
+  stops the GPU is let go of and the page goes on without it.
+- Effects are kept as they were written, in plugin data of the layer, beside what other editors read of them: a file
+  still opens in OpenPencil.
 - No AI or telemetry in the app or the CLI. The network is used only for an address given in `src=` or pasted.
 
 ## Checks
@@ -92,9 +102,9 @@ Look at the PNG of any change to the interface. Steps are listed in `crates/app/
 
 ## Aprendizajes del proyecto
 
-Leer el que corresponda antes de trabajar:
+Skill [`aprendizajes`](.agents/skills/aprendizajes/SKILL.md). Leer la referencia que corresponda antes de trabajar:
 
-- [Patrones](.agents/.skills/PATRONES.md): al diseñar o reestructurar código, o repartir trabajo entre agentes
-- [Errores](.agents/.skills/ERRORES.md): al depurar o tocar edición, guardado o variables
-- [Optimización](.agents/.skills/OPTIMIZACION.md): al mejorar velocidad, memoria o costo
-- [Técnicas](.agents/.skills/TECNICAS.md): al implementar, probar o medir
+- [Patrones](.agents/skills/aprendizajes/references/PATRONES.md): al diseñar o reestructurar código, o repartir trabajo entre agentes
+- [Errores](.agents/skills/aprendizajes/references/ERRORES.md): al depurar o tocar edición, guardado o variables
+- [Optimización](.agents/skills/aprendizajes/references/OPTIMIZACION.md): al mejorar velocidad, memoria o costo
+- [Técnicas](.agents/skills/aprendizajes/references/TECNICAS.md): al implementar, probar o medir

@@ -32,6 +32,8 @@ pub struct Still {
     owners: Vec<u32>,
     pub prims: Vec<Prim>,
     pub clips: Vec<Clip>,
+    /// The primitives of each layer and all in it.
+    pub spans: Vec<std::ops::Range<u32>>,
 }
 
 fn hashed(value: impl Hash) -> u64 {
@@ -58,6 +60,7 @@ impl Still {
             owners,
             prims: scene.prims.clone(),
             clips: scene.clips.clone(),
+            spans: scene.spans.clone(),
         }
     }
 

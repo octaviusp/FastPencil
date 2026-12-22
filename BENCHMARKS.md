@@ -76,6 +76,20 @@ The window table is from before the viewer animated edits and showed agents. Wit
 Three real subagents (Claude Opus, low effort) designed a landing page, a booking screen and a phone
 screen in one file at once, from one kit: 84, 114 and 131 s, four edits each, and no command failed. One run.
 
+## Effects
+
+On 2026-12-22, `--bench` for 5 s with all that moves moving, on the same Mac with other programs open:
+
+| | All 29 shaders on one page | A landing page: aurora, glass, gradients, loops |
+|---|---|---|
+| Frames a second | 120.0 and 119.6 (two runs) | 119.4 |
+| Frames late | 0 of 601 and 2 of 599 | 3 of 598 |
+| CPU a frame, median and p99 | 0.54 and 1.16 ms | 0.31 and 0.79 ms |
+| GPU a frame, median and p99 | 4.63 and 6.53 ms | 1.75 and 3.75 ms |
+
+8.33 ms are available. A page with no effects costs what it did: 119.5 to 120.0 fps before and after, two
+runs each, taken in turns.
+
 ## Fidelity
 
 Six nodes of file A against OpenPencil's own PNG export: mean difference of 0.55 to 0.93 out of

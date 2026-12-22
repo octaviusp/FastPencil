@@ -15,6 +15,7 @@ use kurbo::{Point, Rect};
 use crate::crew::{self, Agent, Plan};
 use crate::doc::{Doc, Read, bounds};
 use crate::carry::Carry;
+use crate::life::Touch;
 use crate::gpu::{Camera, Gpu};
 use crate::home::{self, Project};
 use crate::intake::{self, Intake};
@@ -68,6 +69,9 @@ pub enum Action {
     Paste,
     /// Takes back the last thing dropped or pasted.
     Undo,
+    /// Shows a board alone and alive, from its beginning, or shows all again.
+    Play,
+    Rest,
     /// Highlights what is picked for an agent, or no longer.
     Highlight,
     /// Shows what is highlighted.
@@ -186,11 +190,17 @@ pub struct Viewer {
     /// What all lights are timed by.
     pub began: Instant,
     press: Option<Press>,
+    /// The board that plays, and the view before it did.
+    pub playing: Option<(u64, Camera)>,
+    /// Something on the page goes on by itself.
+    alive: bool,
     glide: Option<(Camera, Camera, Instant, Duration)>,
     /// The view went close to what is being drawn, and goes back when that is over.
     close_up: bool,
 }
 
+/// How long the way out of a board that plays stays told.
+const TELLS: Duration = Duration::from_millis(2400);
 const GLIDE: Duration = Duration::from_millis(220);
 /// The view on its way to where the work is, which nobody asked for: slow enough to follow.
 const FOLLOW: Duration = Duration::from_millis(900);
@@ -263,6 +273,8 @@ impl Viewer {
             lights: Vec::new(),
             began: Instant::now(),
             press: None,
+            playing: None,
+            alive: false,
             glide: None,
             close_up: false,
         }
@@ -298,7 +310,9 @@ impl Viewer {
 
     /// The part of the window the page shows in.
     pub fn view(&self) -> Rect {
-        Rect::new(0.0, BAR, self.size.0.max(1.0), self.size.1.max(BAR + 1.0))
+        // A board that plays has all of the window.
+        let top = if self.playing.is_some() { 0.0 } else { BAR };
+        Rect::new(0.0, top, self.size.0.max(1.0), self.size.1.max(BAR + 1.0))
     }
 
     pub fn camera(&self) -> Camera {
@@ -336,7 +350,7 @@ impl Viewer {
 
     fn fitted(&self, rect: Rect, most: f64) -> Camera {
         let view = self.clear();
-        let margin = 64.0;
+        let margin = if self.playing.is_some() { 24.0 } else { 64.0 };
         let across = (view.width() - margin * 2.0).max(40.0) / rect.width().max(1.0);
         let down = (view.height() - margin * 2.0).max(40.0) / rect.height().max(1.0);
         let zoom = across.min(down).clamp(0.02, most);
@@ -398,9 +412,67 @@ impl Viewer {
                 self.glide_in(self.fitted(whole, 1.0), FOLLOW);
             }
         }
-        let working = self.coming() || self.lit() || self.glows() || carried;
+        let alive = self.live();
+        let working = alive || self.told_how() || self.coming() || self.lit() || self.glows() || carried;
         self.stale |= working;
         self.glide.is_some() || working
+    }
+
+    /// Brings the page to this moment; whether some of it goes on.
+    fn live(&mut self) -> bool {
+        let view = self.view();
+        let seen = Rect::from_points(self.to_page(view.x0, view.y0), self.to_page(view.x1, view.y1));
+        let (x, y) = self.mouse;
+        let free = view.contains((x, y)) && self.palette.is_none() && self.carries.is_empty() && self.marquee().is_none() && hit(&self.hits, (x, y)).is_none() && hit(&self.mark_hits, (x, y)).is_none_or(|at| matches!(self.mark_hits[at].1, Action::Layer(_)));
+        let pan = self.panning();
+        let touch = Touch { at: (free && !pan).then(|| self.to_page(x, y)), pressed: self.press.as_ref().is_some_and(|press| !press.pan) };
+        let calm = self.calm;
+        self.alive = self.doc_mut().is_some_and(|doc| doc.live(touch, seen, calm));
+        self.alive
+    }
+
+    /// The board that plays, on the page as it is now.
+    pub fn stage(&self) -> Option<u32> {
+        let (board, _) = self.playing.as_ref()?;
+        self.doc()?.place(*board)
+    }
+
+    /// Whether the way out of a board that plays is told: for a while after the hand moved.
+    pub fn told_how(&self) -> bool {
+        self.playing.is_some() && self.hand.elapsed() < TELLS
+    }
+
+    /// How much of that shows by now.
+    pub fn telling(&self) -> f32 {
+        ((TELLS.as_secs_f32() - self.hand.elapsed().as_secs_f32()) / 0.4).clamp(0.0, 1.0)
+    }
+
+    /// Plays the board that is meant: that of what is picked or under the pointer, or else the
+    /// one most in view. Once more, it plays from its beginning.
+    fn play(&mut self) {
+        let Some(doc) = self.doc() else { return };
+        let boards = |node: u32| doc.page.ancestry(node)[0];
+        let center = self.view().center();
+        let near = || {
+            let far = |&node: &u32| (self.to_screen(bounds(&doc.page, node)).center() - center).hypot2();
+            doc.page.children(NONE).filter(|&node| doc.page.nodes[node as usize].visible).min_by(|a, b| far(a).total_cmp(&far(b)))
+        };
+        let Some(board) = self.stage().or(doc.selection.first().copied().map(boards)).or(self.hover.map(boards)).or_else(near) else { return self.say("There is nothing to play yet") };
+        let (guid, rect) = (doc.page.nodes[board as usize].guid, bounds(&doc.page, board));
+        let before = self.playing.map_or(self.camera(), |(_, before)| before);
+        self.playing = Some((guid, before));
+        (self.along, self.hover, self.hand) = (false, None, Instant::now());
+        if let Some(doc) = self.doc_mut() {
+            doc.selection.clear();
+            doc.life.replay(&doc.page, board);
+        }
+        self.glide_to(self.fitted(rect, 4.0));
+    }
+
+    fn rest(&mut self) {
+        if let Some((_, before)) = self.playing.take() {
+            self.glide_to(before);
+        }
     }
 
     fn here(&self) -> impl Iterator<Item = &Agent> {
@@ -437,8 +509,8 @@ impl Viewer {
     /// The frames a second worth drawing: all there are for what the person moves and for edits,
     /// half for the lights alone.
     pub fn pace(&self) -> f32 {
-        let moving = self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming() || !self.carries.is_empty();
-        if moving || !(self.lit() || self.glows()) { 120.0 } else { 60.0 }
+        let moving = self.doc().is_some_and(|doc| doc.life.busy) || self.glide.is_some() || self.press.is_some() || self.hand.elapsed() < Duration::from_millis(400) || self.coming() || !self.carries.is_empty();
+        if moving || !(self.alive || self.lit() || self.glows()) { 120.0 } else { 60.0 }
     }
 
     /// What to tell the changes of: the files in tabs and, on the start screen, all it shows.
@@ -634,6 +706,8 @@ impl Viewer {
             Action::Export if self.doc().is_some_and(|doc| !doc.selection.is_empty()) => self.ask_folder = true,
             Action::Paste => self.ask_paste = true,
             Action::Undo => self.undo(),
+            Action::Play => self.play(),
+            Action::Rest => self.rest(),
             Action::Highlight => self.highlight(),
             Action::Highlighted => self.meet_lights(),
             Action::ClearHighlights => self.darken(),
@@ -728,7 +802,7 @@ impl Viewer {
         }
         match doc.code() {
             Ok(code) => {
-                self.say(format!("Copied {} lines of React", code.lines().count()));
+                self.say(format!("Copied {} lines of React with Tailwind", code.lines().count()));
                 self.clip = Some(Clip::Text(code));
             }
             Err(error) => self.fail(format!("Could not turn it into code: {error}")),
@@ -1241,6 +1315,7 @@ impl Viewer {
         }
         if self.active.is_some() {
             let from = Point::new(x, y);
+            self.stale = true;
             let kept = self.doc().filter(|_| mods.shift).map(Doc::targets);
             self.press = Some(Press { from, last: from, clicks, moved: false, pan: self.space, kept });
         }
@@ -1249,7 +1324,7 @@ impl Viewer {
     pub fn mouse_moved(&mut self, x: f64, y: f64) {
         self.hand = Instant::now();
         // The lights that rested run again.
-        self.stale |= !self.lights.is_empty();
+        self.stale |= !self.lights.is_empty() || self.playing.is_some() || self.doc().is_some_and(|doc| !doc.life.is_empty());
         let before = std::mem::replace(&mut self.mouse, (x, y));
         let over = hit(&self.hits, (x, y));
         if over != hit(&self.hits, before) {
@@ -1261,7 +1336,7 @@ impl Viewer {
         let free = over.is_none() && self.palette.is_none() && self.view().contains((x, y));
         let label = hit(&self.mark_hits, (x, y)).map(|at| &self.mark_hits[at].1);
         let hover = match label {
-            _ if !free => None,
+            _ if !free || self.playing.is_some() => None,
             Some(Action::Layer(node)) => Some(*node),
             Some(_) => None,
             None => self.doc().and_then(|doc| doc.pick(self.to_page(x, y), false)),
@@ -1276,6 +1351,10 @@ impl Viewer {
         let camera = self.camera();
         let Some(press) = &mut self.press else { return };
         let to = Point::new(x, y);
+        if self.playing.is_some() && !press.pan {
+            self.stale = true;
+            return;
+        }
         press.moved |= (to - press.from).hypot() > 3.0;
         if !press.moved {
             return;
@@ -1298,7 +1377,7 @@ impl Viewer {
 
     pub fn mouse_up(&mut self) {
         self.stale = true;
-        let Some(press) = self.press.take().filter(|press| !press.moved && !press.pan) else { return };
+        let Some(press) = self.press.take().filter(|press| !press.moved && !press.pan && self.playing.is_none()) else { return };
         let deeper = press.clicks > 1;
         let point = self.to_page(press.from.x, press.from.y);
         let Some(doc) = self.doc() else { return };
@@ -1329,6 +1408,8 @@ impl Viewer {
             return true;
         }
         let action = match (key, mods.command) {
+            (Key::Char('p' | 'P'), false) => Action::Play,
+            (Key::Escape, _) if self.playing.is_some() => Action::Rest,
             (Key::Char(letter), true) => match letter.to_ascii_lowercase() {
                 'c' if mods.shift => Action::CopyReference,
                 'c' if mods.option => Action::CopyCode,

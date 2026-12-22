@@ -172,7 +172,6 @@ fn a_wrong_gradient_or_shadow_says_how_to_write_it() {
         ("fill=\"linear #000 80% #fff 20%\"", "only go up"),
         ("fill=\"linear #000 #fff 120%\"", "0% to 100%"),
         ("fill=\"linear 90 $a #fff\"", "write its colors out"),
-        ("stroke=\"linear 90 #000 #fff\"", "one color"),
         ("shadow=big", "0 8 24 #00000033"),
         ("shadow=\"0 8 #000\"", "x y blur color"),
         ("shadow=\"0 8 -2 #000\"", "x y blur color"),

@@ -49,6 +49,7 @@ The file is all they share. Agents change it through the CLI, and so does the ap
 - **Pick.** Click a screen, and double-click to go inside it. `⇧` click or drag a box for several; `⌘A` picks all.
 - **Drop and paste.** Drag pictures, GIFs and videos onto the canvas, or paste them, a file or the address of one with `⌘V`. You see where each will go before you let go: in a frame, or as the fill of a shape (`⌥` puts it on top instead). GIFs and videos play in place, muted. `⌘Z` takes back the last one.
 - **Highlight.** `H`, or **Highlight** under what you picked, marks up to 100 layers for your agent, with a light running around each. Then say "round the corners of what I highlighted": no names of pages or layers needed.
+- **Play.** Designs are alive: shaders and loops move, and what you point at or press answers as it will in the product. `P` plays a screen alone, from its entrance; `P` again replays it, `Esc` goes back.
 - **Take it.** `⌘C` copies a PNG, `⌥⌘C` its React code, and `⇧⌘C` a reference that tells an agent which layer you mean. `⌘E` exports a PNG of each thing you picked.
 
 The agent reads your highlights with `fastpencil highlighted` and works on them with `--highlight`:
@@ -57,7 +58,24 @@ The agent reads your highlights with `fastpencil highlighted` and works on them 
 fastpencil edit --highlight 'radius=12'        # every highlighted layer, in whatever file it is
 ```
 
-It also takes things out from the command line: `fastpencil export` writes React, HTML or PNG, one layer or every component at once.
+It also takes things out from the command line: `fastpencil export` writes React, Tailwind 4, HTML or PNG, one layer or every component at once.
+
+## Effects and motion
+
+Gradients of any kind, glass, blend modes, shaders, hovers, entrances and loops are values an agent writes, like a color:
+
+```bash
+fastpencil -f shop.fig edit - <<'END'
+set "Hero" shader="aurora #07060F #7C3AED #0EA5E9 #F472B6 speed=0.6" enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
+set "Button" fill="linear 180 in oklch #A78BFA #7C3AED" hover="y=-2 scale=1.03 250ms spring" press="scale=0.97 80ms"
+set "Card" fill=#FFFFFF0D backdrop=24 stroke="linear 135 #FFFFFF55 #FFFFFF08" hover="tilt=10 300ms spring"
+END
+fastpencil -f shop.fig shot "Hero" -o hero.png --film 8     # what moves, in one picture
+```
+
+![Fifteen of the shaders: beams, caustics, fire, liquid, matrix, metaballs, waves and more](assets/shaders.jpg)
+
+There are 29 shaders, and any program in GLSL, or from Shadertoy, is one more. It runs on the GPU only after it compiles and draws in time: one that never ends is refused, and the design stays as it was. A page with all 29 moving at once keeps 120 frames a second.
 
 ## Several agents, one design
 

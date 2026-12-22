@@ -26,6 +26,7 @@ pub enum Command {
     Fonts,
     Lint,
     Highlighted,
+    Shaders,
     Version,
 }
 
@@ -39,6 +40,7 @@ pub struct Args {
     pub from: Option<PathBuf>,
     pub json: bool,
     pub css: bool,
+    pub tailwind: bool,
     pub all: bool,
     pub depth: Option<usize>,
     pub kind: Option<String>,
@@ -47,6 +49,12 @@ pub struct Args {
     pub scale: Option<f32>,
     /// The color a picture is drawn on, as `#RRGGBB`.
     pub bg: Option<String>,
+    /// The moment of a picture: seconds in, what the pointer is over or presses, and how many
+    /// frames to show of it.
+    pub at: Option<f32>,
+    pub hover: Option<String>,
+    pub press: Option<String>,
+    pub film: Option<usize>,
     pub area: Option<String>,
     /// The command is about what the person highlighted in the viewer.
     pub highlight: bool,
@@ -74,13 +82,14 @@ fn command(word: &str) -> Option<Command> {
         "y" | "fonts" => Command::Fonts,
         "l" | "lint" => Command::Lint,
         "h" | "highlighted" | "highlight" => Command::Highlighted,
+        "g" | "shaders" | "shader" => Command::Shaders,
         "help" => Command::Help,
         "version" => Command::Version,
         _ => return None,
     })
 }
 
-const COMMANDS: [&str; 19] = ["highlighted", "components", "pages", "tree", "find", "show", "tokens", "fonts", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
+const COMMANDS: [&str; 20] = ["highlighted", "components", "pages", "tree", "find", "show", "tokens", "fonts", "shaders", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
 
 /// The error for a command there is not, with the one that was probably meant.
 fn unknown(word: &str) -> String {
@@ -95,6 +104,8 @@ fn unknown(word: &str) -> String {
         "view" | "watch" => "open",
         "marked" | "selection" | "selected" | "focus" => "highlighted",
         "finish" => "done",
+        "effects" | "presets" | "glsl" => "shaders",
+        "film" | "record" | "gif" | "video" | "animate" | "play" => return "to see what moves: fastpencil shot <node> --film 8 -o <file.png>, or press P in the viewer".into(),
         op @ ("set" | "use" | "mv" | "move" | "dup" | "rm" | "delete" | "remove" | "component" | "token" | "update" | "apply") => {
             return format!("unknown command \"{op}\"; what changes a design goes in edit: fastpencil edit 'set \"Title\" text=\"Hello\"'");
         }
@@ -110,8 +121,11 @@ fn unknown(word: &str) -> String {
 /// What `--highlight` can be about.
 const ON_MARKS: [Command; 6] = [Command::Edit, Command::Tree, Command::Show, Command::Shot, Command::Export, Command::Lint];
 
+/// What makes a picture of one moment.
+const DRAWS: [Command; 2] = [Command::Edit, Command::Shot];
+
 /// The flags, and the commands each is for where it is not for all.
-const FLAGS: [(&str, &[Command]); 19] = [
+const FLAGS: [(&str, &[Command]); 24] = [
     ("--highlight", &ON_MARKS),
     ("--highlighted", &ON_MARKS),
     ("-w", &[]),
@@ -126,7 +140,12 @@ const FLAGS: [(&str, &[Command]); 19] = [
     ("-o", &[Command::Export, Command::Edit, Command::Shot]),
     ("--scale", &[Command::Export, Command::Edit, Command::Shot]),
     ("--bg", &[Command::Edit, Command::Shot]),
+    ("--at", &DRAWS),
+    ("--hover", &DRAWS),
+    ("--press", &DRAWS),
+    ("--film", &DRAWS),
     ("--css", &[Command::Tokens]),
+    ("--tailwind", &[Command::Tokens]),
     ("--all", &[Command::Export, Command::Edit]),
     ("--help", &[]),
     ("--version", &[]),
@@ -138,6 +157,16 @@ fn unknown_flag(flag: &str, command: Command) -> String {
     let near: Vec<&str> = fastpencil_core::select::closest(flag.trim_start_matches('-'), fits.map(|flag| flag.trim_start_matches('-')));
     let hint = near.first().map_or_else(|| "run `fastpencil help`".to_owned(), |near| format!("did you mean {}{near}?", if near.len() == 1 { "-" } else { "--" }));
     format!("unknown flag {flag}; {hint}")
+}
+
+/// `300ms` or `1.2s`, in seconds.
+fn moment(text: &str) -> Result<f32, String> {
+    let number = |text: &str| text.trim().parse::<f32>().ok().filter(|number| (0.0..=3600.0).contains(number));
+    let seconds = match text.strip_suffix("ms") {
+        Some(ms) => number(ms).map(|ms| ms / 1e3),
+        None => number(text.strip_suffix('s').unwrap_or(text)),
+    };
+    seconds.ok_or_else(|| format!("--at takes a time, as 300ms or 1.2s, not \"{text}\""))
 }
 
 pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -175,9 +204,14 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 }
                 args.bg = Some(format!("#{digits}"));
             }
+            "--at" => args.at = Some(moment(&value("--at")?)?),
+            "--hover" => args.hover = Some(value("--hover")?),
+            "--press" => args.press = Some(value("--press")?),
+            "--film" => args.film = Some(value("--film")?.parse().ok().filter(|frames| (2..=24).contains(frames)).ok_or("--film takes how many frames to show, from 2 to 24")?),
             "--highlight" | "--highlighted" => args.highlight = true,
             "--json" => args.json = true,
             "--css" => args.css = true,
+            "--tailwind" => args.tailwind = true,
             "--all" => args.all = true,
             "-h" | "--help" => return Ok(Args::default()),
             "-V" | "--version" => return Ok(Args { command: Command::Version, ..Args::default() }),
@@ -198,12 +232,22 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if args.bg.is_some() && !(args.command == Command::Shot || args.command == Command::Edit && args.out.is_some()) {
         return Err("--bg goes with shot, and with edit -o".into());
     }
+    let timed = [("--at", args.at.is_some()), ("--hover", args.hover.is_some()), ("--press", args.press.is_some()), ("--film", args.film.is_some())];
+    if let Some((flag, _)) = timed.iter().find(|(_, given)| *given && args.command == Command::Edit && args.out.is_none()) {
+        return Err(format!("{flag} is about the picture: add -o <file.png>"));
+    }
+    if args.css && args.tailwind {
+        return Err("tokens writes one sheet: --css for custom properties, or --tailwind for a Tailwind theme".into());
+    }
     // A flag that would do nothing is a mistake about what the command does.
     if let Some((flag, commands)) = FLAGS.iter().find(|(flag, commands)| given.contains(flag) && !commands.is_empty() && !commands.contains(&args.command)) {
         let named: Vec<&str> = COMMANDS.into_iter().filter(|name| command(name).is_some_and(|command| commands.contains(&command))).collect();
+        if (args.command, *flag) == (Command::Export, "--tailwind") {
+            return Err("in export, --tailwind is --to tailwind".into());
+        }
         return Err(format!("{flag} goes with {}", named.join(", ")));
     }
-    let one = matches!(args.command, Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint | Command::Find | Command::Components | Command::Tokens | Command::Fonts | Command::New);
+    let one = matches!(args.command, Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint | Command::Find | Command::Components | Command::Tokens | Command::Fonts | Command::New | Command::Shaders);
     if one && args.rest.len() > 1 {
         return Err(format!("this takes one name and got {}: put quotes around one that has spaces, as \"{}\"", args.rest.len(), args.rest.join(" ")));
     }
@@ -252,6 +296,7 @@ mod tests {
         let args = parsed("-w acme --components button").unwrap();
         assert_eq!((args.command, args.rest), (Command::Components, vec!["button".into()]));
         assert!(parsed("--tokens --css").unwrap().css);
+        assert!(parsed("tokens --tailwind").unwrap().tailwind);
     }
 
     #[test]
@@ -260,6 +305,16 @@ mod tests {
         // A shell takes a bare # for a comment, so it may be left out.
         assert_eq!(parsed("--bg fff edit x -o a.png").unwrap().bg.as_deref(), Some("#fff"));
         for (line, says) in [("shot Kit --bg white", "#FFFFFF"), ("shot Kit --bg #FFFFFF80", "#FFFFFF"), ("shot Kit --bg", "needs a value"), ("edit x --bg #fff", "edit -o"), ("tree --bg #fff", "shot")] {
+            assert!(parsed(line).unwrap_err().contains(says), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_picture_can_be_of_a_moment() {
+        let args = parsed("shot Card --hover Card/Title --at 300ms -o a.png").unwrap();
+        assert_eq!((args.at, args.hover.as_deref()), (Some(0.3), Some("Card/Title")));
+        assert_eq!(parsed("shot Card --film 6 -o a.png").unwrap().film, Some(6));
+        for (line, says) in [("shot A --at soon", "300ms"), ("shot A --film 99", "2 to 24"), ("edit x --hover A", "-o <file.png>"), ("tree --film 3", "goes with"), ("animate A", "--film")] {
             assert!(parsed(line).unwrap_err().contains(says), "{line}");
         }
     }
@@ -288,6 +343,8 @@ mod tests {
             ("tree --dept 2", "unknown flag --dept"),
             ("edit x --inn 1:2", "did you mean --in?"),
             ("tree --css", "--css goes with tokens"),
+            ("export Home --tailwind", "--tailwind is --to tailwind"),
+            ("tokens --css --tailwind", "one sheet"),
             ("shot Sign in -o a.png", "\"Sign in\""),
             ("shot Home -o -", "-o needs a value"),
             ("shot Home -o --scale 2", "-o needs a value, and what follows is --scale"),

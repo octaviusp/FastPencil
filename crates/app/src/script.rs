@@ -132,6 +132,12 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
                     viewer.mouse_up();
                 }
             }
+            // Holds a button down, until it is let go.
+            ("press", &[x, y]) => {
+                viewer.mouse_moved(x, y);
+                viewer.mouse_down(x, y, 1, Mods::default());
+            }
+            ("release", _) => viewer.mouse_up(),
             ("move", &[x, y]) => viewer.mouse_moved(x, y),
             ("drag" | "pan", &[x, y, to_x, to_y]) => {
                 viewer.mouse_moved(x, y);

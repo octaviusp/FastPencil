@@ -3,6 +3,7 @@
 mod components;
 mod files;
 mod layout;
+mod life;
 mod looks;
 mod pages;
 mod script;

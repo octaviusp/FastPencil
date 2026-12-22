@@ -1,20 +1,24 @@
-//! Metal: one pipeline, one draw call per scene.
+//! Metal: one pipeline, one draw call per scene. What takes more than that is in `stage`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
-use fastpencil_core::scene::{Clip, EMOJI, Prim, Scene};
+use fastpencil_core::rig::Pose;
+use fastpencil_core::scene::{Clip, Cut, EMOJI, Prim, Scene, What};
+use fastpencil_core::shader::Uses;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::*;
 
 use crate::images;
+use crate::stage::{Encoder, Slot, Stage};
 
 pub type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 pub type Buffer = Retained<ProtocolObject<dyn MTLBuffer>>;
 pub type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+pub type Pipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
 
 pub const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
@@ -28,23 +32,58 @@ pub struct Camera {
     pub zoom: f64,
 }
 
+/// The layout is the shader's, which says what each is.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct View {
+pub struct View {
     scale: [f32; 2],
     offset: [f32; 2],
+    origin: [f32; 2],
     zoom: f32,
-    pad: f32,
+    pub fade: f32,
+    pub undo: [[f32; 4]; 3],
+    pub redo: [[f32; 4]; 3],
+    pub region: [f32; 4],
+    pub under: [f32; 4],
+    time: f32,
+    pub turned: f32,
+    pad: [f32; 2],
+}
+
+impl View {
+    pub fn new(camera: Camera, (width, height): (f64, f64), time: f32) -> Self {
+        Self {
+            scale: [(camera.zoom * 2.0 / width) as f32, (-camera.zoom * 2.0 / height) as f32],
+            offset: [(camera.x * 2.0 / width - 1.0) as f32, (1.0 - camera.y * 2.0 / height) as f32],
+            origin: [camera.x as f32, camera.y as f32],
+            zoom: camera.zoom as f32,
+            fade: 1.0,
+            undo: Pose::REST.back,
+            redo: Pose::REST.back,
+            region: [0.0, 0.0, 1.0, 1.0],
+            under: [0.0, 0.0, 1.0, 1.0],
+            time,
+            turned: 0.0,
+            pad: [0.0; 2],
+        }
+    }
 }
 
 pub struct Gpu {
     pub device: Device,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pub vertex: Retained<ProtocolObject<dyn MTLFunction>>,
+    pub pipeline: Pipeline,
+    /// The same, for what sees what is under it.
+    pub blend: Pipeline,
+    pub blur: Pipeline,
     /// Shown for an image until it is decoded.
     blank: Texture,
+    /// The one pose of a scene where nothing moves.
+    rest: Buffer,
     /// The emoji met, each drawn once.
     emoji: RefCell<HashMap<u16, Option<Texture>>>,
+    pub stage: Stage,
 }
 
 /// A scene in memory the GPU reads.
@@ -58,6 +97,12 @@ pub struct Upload {
     textures: Vec<Option<Texture>>,
     count: usize,
     word_count: usize,
+    pub cuts: Vec<Cut>,
+    /// What each cut covers on the page as drawn, its pose, and whether it blends.
+    pub places: Vec<[f32; 4]>,
+    pub poses: Vec<u32>,
+    pub blends: Vec<bool>,
+    pub programs: Vec<(Slot, Uses)>,
     /// Buffers of earlier frames, oldest first, to write the next one into.
     spare: std::collections::VecDeque<(Buffer, Buffer)>,
 }
@@ -66,6 +111,27 @@ pub struct Upload {
 const IN_FLIGHT: usize = 3;
 
 impl Upload {
+    /// Whether a program that changes by itself shows in a part of the page.
+    pub fn runs(&self, seen: kurbo::Rect) -> bool {
+        self.uses(|uses| uses.time).any(|[x0, y0, x1, y1]| kurbo::Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).overlaps(seen))
+    }
+
+    /// Whether some of it needs what is already on the target.
+    pub fn looks_under(&self) -> bool {
+        self.cuts.iter().any(|cut| matches!(cut.what, What::Behind(_))) || self.uses(|uses| uses.behind).next().is_some()
+    }
+
+    fn uses(&self, asks: impl Fn(&Uses) -> bool) -> impl Iterator<Item = [f32; 4]> {
+        self.cuts.iter().zip(&self.places).filter_map(move |(cut, place)| {
+            let program = match &cut.what {
+                What::Program(program) => *program,
+                What::Layer(layer) => layer.program?,
+                _ => return None,
+            };
+            asks(&self.programs.get(program as usize)?.1).then_some(*place)
+        })
+    }
+
     pub fn image(&self, at: usize) -> Option<Texture> {
         self.textures.get(at).cloned().flatten()
     }
@@ -90,31 +156,27 @@ impl Gpu {
         let source = NSString::from_str(include_str!("shader.metal"));
         let library = device.newLibraryWithSource_options_error(&source, None).map_err(|error| error.to_string())?;
         let function = |name| library.newFunctionWithName(&NSString::from_str(name)).ok_or("the shader lacks a function");
+        let vertex = function("draw_vertex")?;
+        let (usual, blend) = (pipeline(&device, &vertex, &library, false)?, pipeline(&device, &vertex, &library, true)?);
         let descriptor = MTLRenderPipelineDescriptor::new();
-        descriptor.setVertexFunction(Some(&*function("draw_vertex")?));
-        descriptor.setFragmentFunction(Some(&*function("draw_fragment")?));
+        descriptor.setVertexFunction(Some(&*function("blur_vertex")?));
+        descriptor.setFragmentFunction(Some(&*function("blur_fragment")?));
         // SAFETY: attachment 0 always exists.
-        let target = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
-        target.setPixelFormat(FORMAT);
-        target.setBlendingEnabled(true);
-        target.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        target.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        target.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        target.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        let pipeline = device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(|error| error.to_string())?;
+        unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(FORMAT);
+        let blur = device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(|error| error.to_string())?;
         let blank = texture(&device, 1, 1, false, MTLTextureUsage::ShaderRead, MTLStorageMode::Shared)?;
         fill(&blank, 1, 1, &[60, 58, 58, 255]);
-        Ok(Self { device, queue, pipeline, blank, emoji: RefCell::default() })
+        let rest = held(&device, &[Pose::REST]).ok_or("out of graphics memory")?;
+        Ok(Self { device, queue, vertex, pipeline: usual, blend, blur, blank, rest, emoji: RefCell::default(), stage: Stage::default() })
     }
 
     fn buffer<T>(&self, items: &[T]) -> Option<Buffer> {
-        let size = std::mem::size_of_val(items);
-        let shared = MTLResourceOptions::StorageModeShared;
-        match NonNull::new(items.as_ptr().cast_mut().cast()) {
-            // SAFETY: the pointer covers `size` bytes, which Metal copies before returning.
-            Some(bytes) if size > 0 => unsafe { self.device.newBufferWithBytes_length_options(bytes, size, shared) },
-            _ => self.device.newBufferWithLength_options(64, shared),
-        }
+        held(&self.device, items)
+    }
+
+    /// The poses of a frame. A page where nothing moves takes none.
+    pub fn poses(&self, poses: &[Pose]) -> Option<Buffer> {
+        if poses.len() < 2 { Some(self.rest.clone()) } else { self.buffer(poses) }
     }
 
     pub fn upload(&self, scene: &Scene) -> Option<Upload> {
@@ -126,6 +188,11 @@ impl Gpu {
             textures: vec![None; scene.images.len()],
             count: scene.prims.len(),
             word_count: scene.words.len(),
+            cuts: scene.cuts.clone(),
+            places: scene.cuts.iter().map(|cut| placed(scene, cut)).collect(),
+            poses: scene.cuts.iter().map(|cut| scene.prims[cut.prims.start as usize].pose).collect(),
+            blends: scene.cuts.iter().map(|cut| scene.prims[cut.prims.start as usize].kind >> 8 != 0).collect(),
+            programs: self.learn(&scene.programs).into_iter().zip(scene.programs.iter().map(|program| program.uses)).collect(),
             spare: std::collections::VecDeque::new(),
         };
         for (at, name) in scene.images.iter().enumerate() {
@@ -184,53 +251,116 @@ impl Gpu {
         Some(buffer)
     }
 
-    pub fn begin(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, target: &ProtocolObject<dyn MTLTexture>, clear: [f32; 4]) -> Option<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
+    /// Begins drawing on a target, cleared or, without a color, over what is there.
+    pub fn pass(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, target: &ProtocolObject<dyn MTLTexture>, clear: Option<[f32; 4]>) -> Option<Encoder> {
         let pass = MTLRenderPassDescriptor::new();
         // SAFETY: attachment 0 always exists.
         let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
         color.setTexture(Some(target));
-        color.setLoadAction(MTLLoadAction::Clear);
+        color.setLoadAction(if clear.is_some() { MTLLoadAction::Clear } else { MTLLoadAction::Load });
         color.setStoreAction(MTLStoreAction::Store);
-        let [red, green, blue, alpha] = clear.map(f64::from);
+        let [red, green, blue, alpha] = clear.unwrap_or_default().map(f64::from);
         color.setClearColor(MTLClearColor { red, green, blue, alpha });
-        let encoder = commands.renderCommandEncoderWithDescriptor(&pass)?;
-        encoder.setRenderPipelineState(&self.pipeline);
-        encoder.useResource_usage_stages(ProtocolObject::from_ref(&*self.blank), MTLResourceUsage::Read, MTLRenderStages::Fragment);
-        Some(encoder)
+        commands.renderCommandEncoderWithDescriptor(&pass)
     }
 
-    /// Draws a stretch of a scene's primitives onto a target `width` by `height` pixels.
-    pub fn draw(&self, encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>, scene: &Upload, range: std::ops::Range<usize>, camera: Camera, width: f64, height: f64) {
-        let range = range.start..range.end.min(scene.count);
-        if range.is_empty() {
-            return;
-        }
-        let Some(images) = self.table(scene) else { return };
-        let view = View {
-            scale: [(camera.zoom * 2.0 / width) as f32, (-camera.zoom * 2.0 / height) as f32],
-            offset: [(camera.x * 2.0 / width - 1.0) as f32, (1.0 - camera.y * 2.0 / height) as f32],
-            zoom: camera.zoom as f32,
-            pad: 0.0,
-        };
-        for texture in scene.textures.iter().flatten() {
+    /// Clears a target to draw scenes on it that need no more than one pass.
+    pub fn begin(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>, target: &ProtocolObject<dyn MTLTexture>, clear: [f32; 4]) -> Option<Encoder> {
+        self.pass(commands, target, Some(clear))
+    }
+
+    /// Tells the GPU of a scene, before any of it is drawn.
+    pub fn bind(&self, encoder: &Encoder, scene: &Upload, poses: &Buffer, view: &View) -> Option<()> {
+        let images = self.table(scene)?;
+        encoder.setRenderPipelineState(&self.pipeline);
+        for texture in std::iter::once(&self.blank).chain(scene.textures.iter().flatten()) {
             encoder.useResource_usage_stages(ProtocolObject::from_ref(&**texture), MTLResourceUsage::Read, MTLRenderStages::Fragment);
         }
-        // SAFETY: each buffer matches the shader's declaration at its index, and `range` lies in
-        // the primitives uploaded.
+        // SAFETY: each buffer matches the shader's declaration at its index.
         unsafe {
-            let bytes = NonNull::from(&view).cast();
-            let size = size_of::<View>();
-            for (at, buffer) in [(0, &scene.prims), (1, &scene.clips)] {
+            for (at, buffer) in [(0, &scene.prims), (1, &scene.clips), (5, poses)] {
                 encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, at);
                 encoder.setFragmentBuffer_offset_atIndex(Some(buffer), 0, at);
             }
-            encoder.setVertexBytes_length_atIndex(bytes, size, 2);
-            encoder.setFragmentBytes_length_atIndex(bytes, size, 2);
             encoder.setFragmentBuffer_offset_atIndex(Some(&scene.words), 0, 3);
             encoder.setFragmentBuffer_offset_atIndex(Some(&images), 0, 4);
-            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(MTLPrimitiveType::TriangleStrip, 0, 4, range.len(), range.start);
+            encoder.setFragmentTexture_atIndex(Some(&self.blank), 0);
+            encoder.setFragmentTexture_atIndex(Some(&self.blank), 1);
+        }
+        self.send(encoder, view);
+        Some(())
+    }
+
+    pub fn send(&self, encoder: &Encoder, view: &View) {
+        let (bytes, size) = (NonNull::from(view).cast(), size_of::<View>());
+        // SAFETY: the bytes are a `View`, which is what both functions take there.
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(bytes, size, 2);
+            encoder.setFragmentBytes_length_atIndex(bytes, size, 2);
         }
     }
+
+    /// Draws a stretch of the primitives of the scene that is bound.
+    pub fn instances(&self, encoder: &Encoder, scene: &Upload, range: std::ops::Range<usize>) {
+        let range = range.start..range.end.min(scene.count);
+        if !range.is_empty() {
+            // SAFETY: `range` lies in the primitives uploaded.
+            unsafe { encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(MTLPrimitiveType::TriangleStrip, 0, 4, range.len(), range.start) };
+        }
+    }
+
+    /// Draws a scene that needs no more than one pass onto a target `width` by `height` pixels.
+    pub fn draw(&self, encoder: &Encoder, scene: &Upload, camera: Camera, width: f64, height: f64) {
+        if self.bind(encoder, scene, &self.rest, &View::new(camera, (width, height), 0.0)).is_some() {
+            self.instances(encoder, scene, 0..usize::MAX);
+        }
+    }
+}
+
+/// What the primitives of a cut cover, on the page as drawn.
+fn placed(scene: &Scene, cut: &Cut) -> [f32; 4] {
+    if let What::Layer(layer) = &cut.what {
+        return layer.rect;
+    }
+    let boxes = scene.prims[cut.prims.start as usize..cut.prims.end as usize].iter().map(|prim| {
+        let ([a, b, c, d], [x, y]) = (prim.matrix, prim.offset);
+        let rect = kurbo::Rect::new(prim.rect[0].into(), prim.rect[1].into(), prim.rect[2].into(), prim.rect[3].into());
+        kurbo::Affine::new([a, b, c, d, x, y].map(f64::from)).transform_rect_bbox(rect)
+    });
+    let whole = boxes.reduce(|a, b| a.union(b)).unwrap_or_default();
+    [whole.x0 as f32, whole.y0 as f32, whole.x1 as f32, whole.y1 as f32]
+}
+
+fn held<T>(device: &Device, items: &[T]) -> Option<Buffer> {
+    let size = std::mem::size_of_val(items);
+    let shared = MTLResourceOptions::StorageModeShared;
+    match NonNull::new(items.as_ptr().cast_mut().cast()) {
+        // SAFETY: the pointer covers `size` bytes, which Metal copies before returning.
+        Some(bytes) if size > 0 => unsafe { device.newBufferWithBytes_length_options(bytes, size, shared) },
+        _ => device.newBufferWithLength_options(64, shared),
+    }
+}
+
+/// What draws primitives: it covers what is under them or, with `blends`, reads it to blend.
+pub fn pipeline(device: &Device, vertex: &ProtocolObject<dyn MTLFunction>, library: &ProtocolObject<dyn MTLLibrary>, blends: bool) -> Result<Pipeline, String> {
+    let constants = MTLFunctionConstantValues::new();
+    // SAFETY: the constant at 0 is a bool, and is read before this returns.
+    unsafe { constants.setConstantValue_type_atIndex(NonNull::from(&blends).cast(), MTLDataType::Bool, 0) };
+    let fragment = library.newFunctionWithName_constantValues_error(&NSString::from_str("draw_fragment"), &constants).map_err(|error| error.to_string())?;
+    let descriptor = MTLRenderPipelineDescriptor::new();
+    descriptor.setVertexFunction(Some(vertex));
+    descriptor.setFragmentFunction(Some(&fragment));
+    // SAFETY: attachment 0 always exists.
+    let target = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+    target.setPixelFormat(FORMAT);
+    if !blends {
+        target.setBlendingEnabled(true);
+        target.setSourceRGBBlendFactor(MTLBlendFactor::One);
+        target.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+        target.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        target.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    }
+    device.newRenderPipelineStateWithDescriptor_error(&descriptor).map_err(|error| error.to_string())
 }
 
 pub fn texture(device: &Device, width: usize, height: usize, mipmapped: bool, usage: MTLTextureUsage, storage: MTLStorageMode) -> Result<Texture, String> {
@@ -293,7 +423,7 @@ mod tests {
         for turn in 0..400 {
             let commands = gpu.queue.commandBuffer().unwrap();
             let encoder = gpu.begin(&commands, &target, [0.0; 4]).unwrap();
-            gpu.draw(&encoder, &upload, 0..usize::MAX, Camera { x: 0.0, y: 0.0, zoom: 2.0 }, 2048.0, 2048.0);
+            gpu.draw(&encoder, &upload, Camera { x: 0.0, y: 0.0, zoom: 2.0 }, 2048.0, 2048.0);
             encoder.endEncoding();
             commands.commit();
             frames.push_back(commands);

@@ -883,3 +883,92 @@ fn highlighted_layers_are_listed_for_agents_and_follow_the_list() {
     viewer.follow();
     assert!(viewer.lights.is_empty() && !viewer.glows());
 }
+
+/// A design whose board has a card that answers the pointer, one that goes round, and a shader.
+fn living(name: &str) -> (PathBuf, Viewer) {
+    let path = design(name);
+    change(&path, "new frame Stage in PAGE x=2000 y=2000 w=600 h=400 fill=#FFFFFF; new rect Lift in $1 x=100 y=100 w=100 h=100 fill=#000000 hover=\"x=50 80ms linear\" press=\"y=30 40ms\" enter=\"opacity=0 60ms\"");
+    let mut viewer = open(&path);
+    viewer.set_camera(Camera { x: 300.0 - 2000.0, y: 100.0 - 2000.0, zoom: 1.0 });
+    (path, viewer)
+}
+
+const LIFT: (f64, f64) = (450.0, 250.0);
+
+fn at_rest(viewer: &Viewer) -> bool {
+    viewer.doc().unwrap().life.poses.iter().all(fastpencil_core::rig::Pose::is_flat)
+}
+
+/// Lets the page live for a while, as the window does.
+fn pass(viewer: &mut Viewer, ms: u64) -> bool {
+    let start = Instant::now();
+    let mut moves = viewer.animate();
+    while start.elapsed() < Duration::from_millis(ms) {
+        std::thread::sleep(Duration::from_millis(3));
+        moves = viewer.animate();
+    }
+    moves
+}
+
+#[test]
+fn a_layer_answers_the_pointer_and_then_all_rests() {
+    let (path, mut viewer) = living("living");
+    assert!(at_rest(&viewer) && !pass(&mut viewer, 5));
+    viewer.mouse_moved(LIFT.0, LIFT.1);
+    assert!(viewer.stale && viewer.animate());
+    let moves = pass(&mut viewer, 160);
+    let to = |viewer: &Viewer| viewer.doc().unwrap().life.poses[1].place([0.0, 0.0]).map(f32::round);
+    assert_eq!((to(&viewer), moves), ([50.0, 0.0], false));
+    viewer.mouse_down(LIFT.0, LIFT.1, 1, Mods::default());
+    pass(&mut viewer, 100);
+    assert_eq!(to(&viewer), [50.0, 30.0]);
+    viewer.mouse_up();
+    // Over a panel nothing on the page is under the pointer.
+    viewer.mouse_moved(700.0, 10.0);
+    assert!(!pass(&mut viewer, 160) && at_rest(&viewer));
+    // Calm, it is there at once.
+    viewer.calm = true;
+    viewer.mouse_moved(LIFT.0, LIFT.1);
+    assert!(!viewer.animate());
+    assert_eq!(to(&viewer), [50.0, 0.0]);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_board_plays_alone_and_gives_the_view_back() {
+    let (path, mut viewer) = living("playing");
+    let before = viewer.camera();
+    viewer.mouse_moved(320.0, 120.0);
+    assert!(viewer.key(Key::Char('p'), Mods::default()));
+    let opacity = |viewer: &Viewer| viewer.doc().unwrap().life.poses[1].opacity();
+    viewer.animate();
+    assert!(opacity(&viewer) < 1.0 && viewer.stage().is_some());
+    pass(&mut viewer, 260);
+    assert_eq!(opacity(&viewer), 1.0);
+    // It fills the window, and a click there picks nothing.
+    assert!(viewer.camera().zoom > 1.5);
+    click(&mut viewer, (720.0, 450.0), 1);
+    assert!(viewer.doc().unwrap().selection.is_empty() && viewer.playing.is_some());
+    assert!(viewer.key(Key::Escape, Mods::default()));
+    pass(&mut viewer, 260);
+    assert!(viewer.playing.is_none() && viewer.camera() == before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn an_edit_keeps_what_moves_moving_and_plays_what_it_brings() {
+    let (path, mut viewer) = living("arrives");
+    viewer.mouse_moved(LIFT.0, LIFT.1);
+    pass(&mut viewer, 160);
+    change(&path, "new rect New in Stage x=300 y=300 w=50 h=50 fill=#FF0000 enter=\"y=40 80ms linear\"");
+    viewer.follow();
+    viewer.animate();
+    let poses = |viewer: &Viewer| viewer.doc().unwrap().life.poses.clone();
+    let now = poses(&viewer);
+    assert_eq!(now.len(), 3);
+    assert_eq!(now[1].place([0.0, 0.0])[0].round(), 50.0);
+    assert!(!now[2].is_flat());
+    pass(&mut viewer, 1200);
+    assert!(poses(&viewer)[2].is_flat());
+    std::fs::remove_file(path).unwrap();
+}

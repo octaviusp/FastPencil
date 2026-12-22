@@ -1,6 +1,6 @@
 ---
 name: fastpencil
-description: "Design in .fig files with the fastpencil CLI while the person watches it drawn live: workspaces, subagents in parallel, components and tokens that update every copy, edit and see in one call, export to React, HTML or PNG. Use when the user types /fastpencil, mentions FastPencil, OpenPencil or a .fig file, or asks to design, edit, theme or export screens."
+description: "Design in .fig files with the fastpencil CLI while the person watches it drawn live: workspaces, subagents in parallel, components and tokens that update every copy, edit and see in one call, gradients, glass, GLSL shaders, hovers and animations that play, export to React, Tailwind 4, HTML or PNG. Use when the user types /fastpencil, mentions FastPencil, OpenPencil or a .fig file, or asks to design, edit, theme, animate or export screens."
 ---
 
 # FastPencil
@@ -72,11 +72,26 @@ END
 - `@1` is the first layer or page made by `new`, `use` or `dup` in that call. Names work at once and are safer; in later calls use the ids printed.
 - A node is an id (`12:34`), a name or a path (`Home/Title`). Inside a copy go through it: `12:34/Label`.
 - Lay out with `layout gap padding align justify` and `w`/`h` as `hug` or `fill`. Only a page's own frames take `x` and `y`: keep them apart. `h=fill` in a parent with `h=hug` has no room: give one a size.
-- Depth: `fill="linear 135 #4F46E5 #EC4899"` or `"radial #FFFFFF #4F46E5"`, and `shadow="0 8 24 #00000033"`, several with commas between.
 - `fastpencil fonts <name>` before choosing a family: one that is not here is drawn as Inter.
 - Pages: `new page "<name>"`, `mv "<page>" at=0`, `set "<page>" name="<new name>"`, `rm "<page>"`, which deletes all in it.
 - There is no undo. Before deleting or changing much, `cp` the file outside the workspace.
 - **Open the picture.** Look for clipped text, spacing, alignment, contrast and a long name. `shot "Screens" -o page.png` draws a page. `--bg '#FFFFFF'` goes behind a kit, so dark text can be read.
+
+## Effects and motion
+
+They are values like any other, drawn live at 120 fps, and the person hovers them in the viewer or presses `P` to play the screen.
+
+```bash
+fastpencil -w shop -f shop edit - <<'END'
+set "Components/Button" fill="linear 180 in oklch #818CF8 #4F46E5" shadow="0 8 24 #4F46E555, inset 0 1 0 #FFFFFF40" hover="y=-2 scale=1.02 200ms spring" press="scale=0.97 80ms"
+new frame "Hero" in "Screens" x=1520 w=1440 h=600 layout=column gap=24 padding=96 justify=center shader="aurora #07060F #4F46E5 #EC4899 speed=0.5" enter="opacity=0 y=24 blur=8 500ms out stagger=80ms"
+new text "Headline" in "Hero" text="Open for orders" fontSize=72 fontWeight=700 fill=#FFFFFF
+use "Button" in "Hero" "Label"="Start"
+END
+fastpencil -w shop -f shop shot "Hero" -o /tmp/alive.png --film 6
+```
+
+`--film 6` is what moves, in one picture; `--hover <node>` a state, `--at 200ms` a moment. A screen that is to feel alive has at least a hover and a press on what is clicked. Invent freely: any GLSL is a fill. Recipes, timings and the 29 shaders: [effects.md](effects.md).
 
 ## What they highlighted
 
@@ -147,11 +162,11 @@ fastpencil -w shop -w blog edit --all 'set "Components/Button" radius=6'   # all
 ## Export
 
 ```bash
-fastpencil -w shop -f shop export "Button" "Home" --to react -o ui      # or html, png; --all for every component
+fastpencil -w shop -f shop export "Button" "Home" --to react -o ui      # or tailwind, html, png; --all for every component
 fastpencil -w shop -f shop tokens --css > tokens.css
 ```
 
-Name the screens too: what their copies vary becomes props. Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
+Name the screens too: what their copies vary becomes props. For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
 
 ## When it says no
 
@@ -163,6 +178,7 @@ Name the screens too: what their copies vary becomes props. Map the code to the 
 | `would be inside component` | Place a copy with `use` |
 | `instances use this component` | Remove those copies first |
 | `copies on other pages` | `mv` the components to another page, or remove those copies |
+| `line 3: …` of a shader | Fix that line; `fastpencil shaders` has the contract |
 | `is not installed` | Pick a family that `fastpencil fonts` lists |
 | `no property or text layer in the component is` | Use a layer it lists: its name, not its text |
 | `no file was changed` | Leave out the file that could not take it, or fix it |

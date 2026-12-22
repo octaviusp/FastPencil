@@ -5,17 +5,19 @@ use open_pencil_fig::model::TextAutoResize;
 
 use super::bind::{Binding, member};
 use super::find::Layer;
-use super::paints::{Gradient, shadows};
 use super::values::{picture, positive, style_of, text_data, within};
 use super::{Made, Run, Word, fail, meant};
 use crate::edit::{Fields, field, transform};
 use crate::kiwi::Val;
-use crate::page::{self, Kind};
+use crate::acts::{self, Act, KEPT, On};
+use crate::gradient;
+use crate::page::{self, Blend, Kind};
+use crate::shader::Shader;
 use crate::select;
 use crate::Result;
 
 /// The keys that only change how a layer looks, and move nothing.
-const LOOKS: [&str; 11] = ["fill", "src", "fit", "shadow", "stroke", "strokeWidth", "radius", "opacity", "clip", "name", "mode"];
+const LOOKS: [&str; 19] = ["fill", "src", "fit", "shadow", "blur", "backdrop", "blend", "shader", "hover", "press", "enter", "loop", "stroke", "strokeWidth", "radius", "opacity", "clip", "name", "mode"];
 
 /// What the pairs of one op come to for a layer, gathered key by key and then written at once.
 struct Change<'a> {
@@ -32,11 +34,15 @@ struct Change<'a> {
     moved: Affine,
     /// Whether its letters or their type change, which leaves the saved glyphs behind.
     retyped: bool,
+    /// The shadow, blur and backdrop it is given, which are one list.
+    effects: Vec<(&'a str, &'a str)>,
+    /// What it does and its shader, or that it has none.
+    kept: Vec<(&'static str, Option<String>)>,
 }
 
 impl<'a> Change<'a> {
     fn new(layer: &'a Layer, pairs: &'a [&'a Word], new: bool) -> Self {
-        Self { layer, pairs, new, column: layer.column, fields: Fields::new(), bindings: Vec::new(), sides: [None; 2], moved: layer.local, retyped: false }
+        Self { layer, pairs, new, column: layer.column, fields: Fields::new(), bindings: Vec::new(), sides: [None; 2], moved: layer.local, retyped: false, effects: Vec::new(), kept: Vec::new() }
     }
 
     /// The value this op gives a key.
@@ -211,7 +217,7 @@ impl Run<'_, '_> {
         self.put(change)
     }
 
-    fn key(&mut self, change: &mut Change, key: &str, value: &str) -> Result<()> {
+    fn key<'a>(&mut self, change: &mut Change<'a>, key: &'a str, value: &'a str) -> Result<()> {
         match key {
             // Read before the rest.
             "layout" => {}
@@ -228,11 +234,7 @@ impl Run<'_, '_> {
             "w" => self.side(change, 0, value)?,
             "h" => self.side(change, 1, value)?,
             "fill" => {
-                self.straighten(&change.layer.target);
-                let (paint, variable) = match Gradient::read(value)? {
-                    Some(gradient) => (self.gradient(&change.layer.target, gradient), None),
-                    None => self.paint(value)?,
-                };
+                let (paint, variable) = self.paints(change, "fillPaints", value)?;
                 change.set("fillPaints", paint);
                 change.unset("styleIdForFill");
                 change.bindings.push(("", "fills/*", variable));
@@ -252,7 +254,7 @@ impl Run<'_, '_> {
                     other => return Err(select::unknown("fit", other, ["cover", "contain", "stretch", "tile"])),
                 };
                 let media = self.media(value)?.into_owned();
-                self.straighten(&change.layer.target);
+                self.straighten(&change.layer.target, "fillPaints");
                 self.edit.file.add_media(&media)?;
                 change.set("fillPaints", Val::List(vec![picture(&media, fit)]));
                 change.unset("styleIdForFill");
@@ -261,10 +263,22 @@ impl Run<'_, '_> {
             "fit" if change.given("src").is_some() => {}
             "fit" => return fail("fit goes with src: src=\"/path/photo.png\" fit=contain"),
             "stroke" => self.stroke(change, value)?,
-            "shadow" => {
-                change.set("effects", shadows(value, change.layer.kind)?);
-                change.unset("styleIdForEffect");
-                change.bindings.push(("", "effects/*", None));
+            "shadow" | "blur" | "backdrop" => change.effects.push((key, value)),
+            "blend" => match Blend::named(value) {
+                Some(blend) => change.set("blendMode", Val::Enum(if blend == Blend::Normal { "PASS_THROUGH" } else { blend.saved() })),
+                None => return Err(select::unknown("blend", value, Blend::names())),
+            },
+            "hover" | "press" | "enter" | "loop" => {
+                let on = On::named(key).unwrap_or(On::Hover);
+                let text = if value == "none" { None } else { Some(self.tied(value)?) };
+                if let Some(text) = &text {
+                    Act::read(on, &acts::colored(text, |_| None))?;
+                }
+                change.kept.push((on.key(), text));
+            }
+            "shader" => {
+                let text = if value == "none" { None } else { Some(self.shader(value)?) };
+                change.kept.push(("shader", text));
             }
             "strokeWidth" => self.stroke_width(change, key, value)?,
             "radius" => self.radius(change, key, value)?,
@@ -287,18 +301,49 @@ impl Run<'_, '_> {
         Ok(())
     }
 
+    /// The paints a value names for a list of them, and the variable they follow.
+    fn paints(&mut self, change: &Change, field: &'static str, value: &str) -> Result<(Val, Option<u64>)> {
+        let target = &change.layer.target;
+        self.straighten(target, field);
+        match gradient::fills(value)? {
+            Some(fills) => Ok((self.inks(target, field, fills), None)),
+            None => self.paint(value),
+        }
+    }
+
+    /// What the design keeps of a shader, which is read here first.
+    fn shader(&mut self, value: &str) -> Result<String> {
+        let (which, given) = crate::shader::parted(value);
+        let tied = format!("{which} {}", self.tied(given)?);
+        let shader = Shader::written(&acts::colored(&tied, |_| None))?;
+        crate::shader::metal(&shader.source)?;
+        if !shader.is_ours() && !self.programs.iter().any(|known| known.source == shader.source) {
+            self.programs.push(shader.clone());
+        }
+        Ok(shader.save(&tied))
+    }
+
     /// Writes what the keys came to.
     fn put(&mut self, mut change: Change) -> Result<()> {
+        if !change.effects.is_empty() {
+            let effects = self.effects(change.layer, &change.effects)?;
+            change.set("effects", effects);
+            change.unset("styleIdForEffect");
+            change.bindings.push(("", "effects/*", None));
+        }
         if !change.bindings.is_empty() {
             change.fields.extend(self.bind(change.layer, &change.bindings)?);
         }
         let resized = change.sides != [None; 2];
-        if change.fields.is_empty() && !resized {
+        if change.fields.is_empty() && !resized && change.kept.is_empty() {
             return Ok(());
         }
         let target = &change.layer.target;
         self.set_itself(&change)?;
         self.edit.set(target, change.fields);
+        if !change.kept.is_empty() {
+            self.keep(change.layer, &change.kept)?;
+        }
         if change.retyped {
             self.edit.forget_glyphs(target);
         }
@@ -309,7 +354,7 @@ impl Run<'_, '_> {
                 return self.write();
             }
         }
-        if change.pairs.iter().any(|word| word.value.starts_with('$')) {
+        if change.pairs.iter().any(|word| word.value.starts_with('$') && !KEPT.contains(&word.key.as_deref().unwrap_or_default())) {
             self.bound.insert(target.guid);
         }
         if change.new || change.pairs.iter().any(|word| !LOOKS.contains(&word.key.as_deref().unwrap_or_default())) {
@@ -344,11 +389,8 @@ impl Run<'_, '_> {
         Ok(())
     }
 
-    fn stroke(&self, change: &mut Change, value: &str) -> Result<()> {
-        if Gradient::read(value)?.is_some() {
-            return fail("a stroke takes one color, not a gradient: write #RRGGBB, #RRGGBBAA, $variable or none");
-        }
-        let (paint, variable) = self.paint(value)?;
+    fn stroke(&mut self, change: &mut Change, value: &str) -> Result<()> {
+        let (paint, variable) = self.paints(change, "strokePaints", value)?;
         change.set("strokePaints", paint);
         change.unset("styleIdForStrokeFill");
         change.bindings.push(("", "strokes/*", variable));

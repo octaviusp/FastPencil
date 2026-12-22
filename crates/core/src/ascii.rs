@@ -3,7 +3,7 @@
 //! Terminal cells are about twice as tall as wide, so rows cover twice the distance of columns.
 //! Columns are to scale; rows follow the design's own edges, so no two borders collide.
 
-use crate::page::{Kind, Node, Page, Paint, Place, Rgba, Sizing};
+use crate::page::{Blend, Effect, Kind, Node, Page, Paint, Place, Rgba, Sizing};
 use crate::tokens::number;
 
 const MIN_WIDTH: usize = 24;
@@ -284,6 +284,8 @@ pub fn hex(color: Rgba) -> String {
 
 fn paint(paint: &Paint) -> String {
     match paint {
+        Paint::Blend(blend, paint) => format!("{} {}", self::paint(paint), blend.css()),
+        Paint::Shader(shader) => format!("shader {}", shader.name),
         Paint::Solid(color) => hex(*color),
         Paint::Gradient { kind, stops, .. } => {
             let colors: Vec<String> = stops.iter().map(|(_, color)| hex(*color)).collect();
@@ -346,6 +348,16 @@ pub fn properties(node: &Node) -> Vec<(&'static str, String)> {
     if !node.fills.is_empty() {
         rows.push(("fill", paint_list(node, &node.fills, "fill")));
     }
+    for effect in &node.effects {
+        rows.push(match effect {
+            Effect::Shadow { inner, color, x, y, blur, spread } => ("shadow", format!("{}{} {} {} {} {}", if *inner { "inset " } else { "" }, n(*x), n(*y), n(*blur), n(*spread), hex(*color))),
+            Effect::Blur { backdrop, radius } => (if *backdrop { "backdrop" } else { "blur" }, n(*radius / 2.0)),
+        });
+    }
+    if node.blend != Blend::Normal {
+        rows.push(("blend", node.blend.css().into()));
+    }
+    rows.extend(node.said.iter().map(|(key, text)| (*key, text.clone())));
     if let Some(stroke) = &node.stroke {
         let line = format!("{}  {}px {:?}", paint_list(node, &stroke.paints, "stroke"), n(stroke.weights[0]), stroke.align);
         rows.push(("stroke", line.to_lowercase()));

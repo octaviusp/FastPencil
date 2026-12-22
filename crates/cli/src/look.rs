@@ -186,7 +186,7 @@ struct Token {
     values: Vec<(String, String)>,
 }
 
-fn file_tokens(file: &FigFile, query: Option<&str>) -> fastpencil_core::Result<(Vec<Token>, String)> {
+fn file_tokens(file: &FigFile, query: Option<&str>, tailwind: bool) -> fastpencil_core::Result<(Vec<Token>, String)> {
     let variables = page::variables(file);
     let mut found = Vec::new();
     for (collection, own) in tokens::sorted(&variables) {
@@ -195,22 +195,24 @@ fn file_tokens(file: &FigFile, query: Option<&str>) -> fastpencil_core::Result<(
             found.push(Token { collection: collection.name.clone(), name: variable.name.clone(), values });
         }
     }
-    Ok((found, tokens::css(&variables)))
+    let sheet = if tailwind { tokens::Theme::new(&variables).css(&variables) } else { tokens::css(&variables) };
+    Ok((found, sheet))
 }
 
-/// A sheet with only the custom properties whose names hold the query.
+/// A sheet with only the custom properties whose names hold the query, or that name one that does.
 fn filtered(css: &str, query: Option<&str>) -> String {
     let Some(query) = query.map(tokens::slug) else { return css.to_owned() };
-    css.lines().filter(|line| !line.starts_with("  --") || line.split(':').next().is_some_and(|name| name.contains(&query))).map(|line| format!("{line}\n")).collect()
+    let named = |line: &str| line.split_once(':').is_some_and(|(name, value)| name.contains(&query) || (value.starts_with(" var(") && value.contains(&query)));
+    css.lines().filter(|line| !line.starts_with("  --") || named(line)).map(|line| format!("{line}\n")).collect()
 }
 
 pub fn tokens_list(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<(), String> {
     let query = args.rest.first().map(String::as_str);
-    let listed = load::each(paths, |file| file_tokens(file, query))?;
+    let listed = load::each(paths, |file| file_tokens(file, query, args.tailwind))?;
     if let Some(query) = query
         && listed.iter().all(|(found, _)| found.is_empty())
     {
-        let all = load::each(paths, |file| file_tokens(file, None))?;
+        let all = load::each(paths, |file| file_tokens(file, None, false))?;
         return Err(select::unknown("variable", query, all.iter().flat_map(|(t, _)| t).map(|t| t.name.as_str())).to_string());
     }
     if args.json {
@@ -224,7 +226,7 @@ pub fn tokens_list(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> 
         return Ok(());
     }
     for (path, (list, css)) in paths.iter().zip(&listed) {
-        if args.css {
+        if args.css || args.tailwind {
             if paths.len() > 1 {
                 out.push_str(&format!("/* {} */\n", load::name(path)));
             }

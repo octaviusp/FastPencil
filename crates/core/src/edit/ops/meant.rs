@@ -4,10 +4,10 @@
 use crate::select;
 use crate::Error;
 
-const KEYS: &str = "x y w h fill src fit stroke strokeWidth radius opacity visible clip shadow name text font fontSize fontWeight lineHeight letterSpacing textAlign layout gap padding align justify mode";
+const KEYS: &str = "x y w h fill src fit stroke strokeWidth radius opacity visible clip shadow blur backdrop blend shader hover press enter loop name text font fontSize fontWeight lineHeight letterSpacing textAlign layout gap padding align justify mode";
 
 /// Other names for our keys, without case, dashes or underscores.
-const KEY: [(&str, &str); 23] = [
+const KEY: [(&str, &str); 31] = [
     ("fill", "color background backgroundcolor bg bgcolor textcolor fills foreground"),
     ("fontSize", "size textsize"),
     ("w", "width"),
@@ -30,6 +30,14 @@ const KEY: [(&str, &str); 23] = [
     ("visible", "hidden visibility show"),
     ("clip", "overflow clipscontent clipcontent"),
     ("mode", "theme variablemode"),
+    ("blur", "filter layerblur"),
+    ("backdrop", "backdropfilter backdropblur backgroundblur glass"),
+    ("blend", "blendmode mixblendmode"),
+    ("hover", "onhover whilehover"),
+    ("press", "active pressed tap whiletap click"),
+    ("enter", "initial appear entrance animatein"),
+    ("loop", "animate animation keyframes infinite"),
+    ("shader", "glsl program"),
     ("name", "title id"),
 ];
 
@@ -75,7 +83,9 @@ pub(super) fn key(word: &str) -> Error {
         "image" | "backgroundimage" | "url" | "href" | "path" | "file" => "a picture or a video is src=\"/path/photo.png\", or an https address".into(),
         "icon" => "there are no icons to name: give a picture with src=".into(),
         "objectfit" | "scalemode" => "it is fit here: cover, contain, stretch or tile".into(),
-        "rotation" | "rotate" | "transform" => "layers are not turned here".into(),
+        "rotation" | "rotate" | "transform" | "scale" => "layers are drawn straight; what turns or grows does so in hover, press, enter or loop, as loop=\"rotate=360 8s linear\"".into(),
+        "transition" | "duration" | "easing" => "the time and the curve go with what moves: hover=\"y=-4 200ms spring\"".into(),
+        "gradient" => "a gradient is a fill: fill=\"linear 135 #4F46E5 #EC4899\"".into(),
         "" => "a key comes before the =, with no space between: gap=8".into(),
         _ => match ours(&KEY, word) {
             Some(own) => format!("it is {own} here"),

@@ -2,12 +2,15 @@
 
 use open_pencil_fig::index::guid_string;
 use open_pencil_fig::model::PluginData;
+use open_pencil_scene_graph::variables::VariableType;
 
 use super::find::Layer;
 use super::values::alias;
 use super::Run;
+use crate::acts::KEPT;
 use crate::edit::{Fields, Target, encoded, field, list_of};
 use crate::kiwi::{Val, varuint};
+use crate::page::PLUGIN;
 use crate::Result;
 
 /// The format's name for a field (none for a color, whose paint holds its variable), OpenPencil's
@@ -82,6 +85,50 @@ impl Run<'_, '_> {
             }
         }
         Ok(fields)
+    }
+
+    /// Keeps texts of ours in a layer's plugin data, or lets go of them: its shader and what it
+    /// does. What other programs keep there stays.
+    pub(super) fn keep(&mut self, layer: &Layer, given: &[(&'static str, Option<String>)]) -> Result<()> {
+        let target = &layer.target;
+        let is_ours = |data: &PluginData| data.plugin_id.as_deref() == Some(PLUGIN);
+        let saved: Vec<PluginData> = if target.inside.is_empty() {
+            self.edit.now(target.guid)?.plugin_data().cloned().unwrap_or_default()
+        } else {
+            let schema = &self.edit.file.doc.schema;
+            let items = self.edit.list_at(target, &[("pluginData", "PluginData")])?;
+            let definition = schema.definition("PluginData").filter(|_| !items.is_empty());
+            let read = |bytes: &Vec<u8>| open_pencil_fig::kiwi::from_message(schema, bytes, 0, definition?).ok();
+            items.iter().filter_map(read).collect()
+        };
+        let mut ours: Vec<(&'static str, String)> = if saved.iter().any(is_ours) || !self.shows_another(layer) {
+            KEPT.iter().filter_map(|key| Some((*key, saved.iter().find(|data| is_ours(data) && data.key.as_deref() == Some(key))?.value.clone()?))).collect()
+        } else {
+            // It shows its component's until it has its own, and then only those.
+            let shown = self.shown(target)?.map(|node| node.said.clone()).unwrap_or_default();
+            shown.into_iter().map(|(key, text)| Ok((key, self.tied(&text)?))).collect::<Result<_>>()?
+        };
+        ours.retain(|(key, _)| !given.iter().any(|(given, _)| given == key));
+        // An empty text is what hides the component's.
+        let hides = self.shows_another(layer);
+        ours.extend(given.iter().filter_map(|(key, text)| Some((*key, text.clone().or(hides.then(String::new))?))));
+        let data = |id: &str, key: &str, value: &str| Val::Msg(vec![("pluginID", Val::Str(id.into())), ("value", Val::Str(value.into())), ("key", Val::Str(key.into()))]);
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        let mut list: Vec<Val> = saved.iter().filter(|data| !is_ours(data)).map(|d| data(&text(&d.plugin_id), &text(&d.key), &text(&d.value))).collect();
+        list.extend(ours.iter().map(|(key, value)| data(PLUGIN, key, value)));
+        self.edit.set(target, vec![("pluginData", (!list.is_empty() || hides).then_some(Val::List(list)))]);
+        Ok(())
+    }
+
+    /// A text with each `$token` in it by its id, which stays the same when it is renamed.
+    pub(super) fn tied(&self, text: &str) -> Result<String> {
+        let mut named: Vec<&str> = crate::acts::tokens(text);
+        // A longer name goes before one it starts with.
+        named.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        named.into_iter().try_fold(text.to_owned(), |text, name| {
+            let token = self.token(name, VariableType::Color)?.map(|variable| format!("${}", variable.id.trim_start_matches("VariableID:")));
+            Ok(text.replace(name, &token.unwrap_or_default()))
+        })
     }
 
     /// The names OpenPencil keeps in its plugin data: `{"itemSpacing":"1:2"}`.

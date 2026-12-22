@@ -9,7 +9,7 @@ use crate::gpu::Upload;
 use crate::icons::Icon;
 use crate::motion::{ease, spring};
 use crate::paint::corners;
-use crate::ui::{ACCENT, ALL, Box4, RAISED, TEXT, Ui, white};
+use crate::ui::{DIM, ACCENT, ALL, Box4, RAISED, TEXT, Ui, white};
 use crate::viewer::{Action, Viewer};
 
 pub const AMBER: Rgba = [1.0, 0.76, 0.22, 1.0];
@@ -210,4 +210,33 @@ fn sign(viewer: &Viewer, number: usize, rect: Rect, since: f32, near: bool, ui: 
         ui.text("Highlighted", area[0] + 7.0, y, 11.0, true, faded(INK, (open - 0.5) * 2.0), word, ALL);
     }
     ui.text(&star, right - 7.0 - starred, y, 11.0, true, faded(INK, if open > 0.5 { 0.62 } else { 1.0 }), starred + 1.0, ALL);
+}
+
+/// How to leave a board that plays, which goes once the pointer rests.
+pub fn playing(viewer: &Viewer, ui: &mut Ui<Action>) {
+    let shown = viewer.telling();
+    if shown <= 0.0 {
+        return;
+    }
+    let parts = [("P", "Replay", Action::Play), ("Esc", "Done", Action::Rest)];
+    let widths = parts.each_ref().map(|(key, text, _)| (ui.width(key, 11.0, true), ui.width(text, 12.5, false)));
+    let total: f32 = widths.iter().map(|(key, text)| key + text + 34.0).sum::<f32>() + 8.0;
+    let view = viewer.view();
+    let (left, top) = (view.center().x as f32 - total / 2.0, view.y1 as f32 - 56.0 + 8.0 * (1.0 - shown));
+    let rect = [left, top, left + total, top + 36.0];
+    if shown > 0.5 {
+        ui.float(rect, 11.0);
+        ui.hit(rect, Action::Nothing);
+    }
+    let mut x = left + 4.0;
+    for ((key, text, action), (key_wide, text_wide)) in parts.into_iter().zip(widths) {
+        let area = [x, top + 4.0, x + key_wide + text_wide + 34.0, top + 32.0];
+        if ui.hovered(area) {
+            ui.fill(area, 8.0, white(0.1 * shown), ALL);
+        }
+        ui.text(key, x + 12.0, top + 18.0, 11.0, true, faded(DIM, shown), key_wide, ALL);
+        ui.text(text, x + 20.0 + key_wide, top + 18.0, 12.5, false, faded(TEXT, shown), text_wide, ALL);
+        ui.hit(area, action);
+        x = area[2];
+    }
 }

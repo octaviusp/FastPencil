@@ -11,7 +11,10 @@ LOOK
   t  tree [node] [-d depth]      layer tree of the file, a page, or one node
   f  find <query> [--type T]     layers by name or text
   s  show <node>                 ASCII wireframe plus the node's layout and properties
-  k  tokens [query] [--css]      variables with every mode, or a CSS custom property sheet
+  k  tokens [query]              variables with every mode
+       --css                     as a sheet of CSS custom properties, a block for each mode
+       --tailwind                as the style sheet of a Tailwind 4 app: the same and its @theme
+  g  shaders [name]              the shaders there are, or the program of one, and how to write your own
   y  fonts [query]               font families installed here; another one is drawn as Inter
   l  lint [node or page]         what a person would see is wrong: cut or faint text, layers out of
                                  sight or of no size, screens that overlap, colors that skip their token
@@ -27,7 +30,8 @@ MAKE
   n  new <file.fig>              a design with one empty page, "Page 1"
        --from <file>             a copy of that one: its components and tokens, with their ids
   x  export <node>... | --all    components as code or pictures, made in parallel
-       --to react|html|png       what to make (default react)
+       --to react|tailwind|html|png   what to make (default react): react has a CSS module each;
+                                 tailwind, the same with Tailwind 4 classes, and theme.css to import
        -o <dir>                  write files instead of printing; png needs it
   e  edit '<op>; <op>' | -       change the file; every op applies or none does. A line that starts
                                  with # is a note. The reply tells what lint sees in what changed
@@ -37,6 +41,11 @@ MAKE
      --all                       the same script on every file named; all change or none does
   i  shot <node> -o <file.png>   render a node, or a whole page  [--scale 2]
        --bg <#RRGGBB>            the color behind it, quoted: '#FFFFFF'
+       --hover <node>            with the pointer over that layer
+       --press <node>            with it held down there
+       --at 300ms                at that moment of what moves
+       --film 8                  that many frames of it in one picture, from its beginning to its end,
+                                 or to --at. These go with edit -o too. In the viewer, P plays the board
 
 TOGETHER
   m  team "<name>[=WxH]" ...     an area per agent, side by side, and the line to start each with
@@ -67,7 +76,8 @@ EDIT OPS
   token "<name>" <value> <mode>=<value> ...    make a variable or change it; all bound to it follow
         value: #RRGGBB, a number or $other     the first mode is Light, others are made as named
   rm <node>                                    delete a layer, or a page and all in it
-  keys: x y w h fill src fit stroke strokeWidth radius opacity shadow visible name text
+  keys: x y w h fill src fit stroke strokeWidth radius opacity shadow blur backdrop blend shader
+        hover press enter loop visible name text
         fontSize fontWeight font lineHeight letterSpacing textAlign layout=row|column|none gap padding
         align justify clip mode
         w h            a number, hug (its content) or fill (the room its parent has)
@@ -75,13 +85,28 @@ EDIT OPS
         justify        start center end between          along it
         padding        16, "8 16" (vertical, horizontal) or "8 16 8 16" (top right bottom left)
         fill stroke    #RRGGBB #RRGGBBAA none
-        fill           also "linear 135 #4F46E5 #EC4899" (90 goes right, 180 down) or
-                       "radial #FFFFFF #FFFFFF00 80%" (from the center to the sides); 2 colors or more,
-                       each followed by its place where it needs one
+        fill stroke    also a gradient of 2 colors or more, each followed by its place where it needs
+                       one: "linear 135 #4F46E5 #EC4899" (90 goes right, 180 down)
+                       "radial 80% at 30% 20% #FFFFFF #FFFFFF00"  "conic from 45 #7C3AED #06B6D4 #7C3AED"
+                       "linear in oklch #7C3AED #06B6D4" stays vivid between; + lays one over another:
+                       "conic #111 #333 #111 + radial #FFF #FFF0 screen"
         src            fills a frame, rect or ellipse with a PNG, JPEG, GIF, WebP, MP4 or MOV, 100 MB
                        at most; with it, fit=cover|contain|stretch|tile (default cover)
         shadow         "0 8 24 #00000033" (x y blur [spread] color), several with commas between;
                        "inset 0 1 2 #00000033" is inside; none
+        blur backdrop  a number: the layer out of focus, or what is behind it, as glass
+        blend          multiply screen overlay soft-light color-dodge difference plus-lighter ... normal
+        shader         "aurora #0B0B12 #7C3AED speed=0.5", "my.glsl" or a program: see fastpencil shaders
+        hover press    how it looks then, and the way there: hover="y=-4 scale=1.03 fill=#4F46E5
+                       shadow=0_12_32_#00000033 200ms spring"; what is not said stays. group follows the
+                       component or the layer around it that is hovered, for what is inside a button
+        enter          what it comes in from: "opacity=0 y=24 blur=8 500ms out delay=100ms"; stagger=60ms
+                       gives it to its children instead, one after another
+        loop           for as long as it is seen: "rotate=360 8s linear", "y=-6 2s in-out alternate",
+                       steps with >: "scale=1.1 > 60% scale=0.95 > scale=1 1.2s", times=3 to stop
+            takes      x y (px or %) scale scaleX scaleY rotate rotateX rotateY skew tilt (leans to the
+                       pointer) opacity blur radius fill stroke shadow; _ for a space inside a value
+            curves     linear in out in-out ease spring bounce spring(0.4) bezier(.2,0,0,1) steps(6)
         clip           true hides what passes the edge: a new frame on a page does, one in a frame not
         text           \n in it starts a new line
         textAlign      left center right                a text with w=fill or a width wraps

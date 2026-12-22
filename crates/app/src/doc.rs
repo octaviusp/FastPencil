@@ -13,7 +13,9 @@ use fastpencil_core::{FigFile, Result, select};
 use kurbo::{Point, Rect};
 
 use crate::gpu::{Camera, Gpu, Upload};
+use crate::life::{Life, Touch};
 use crate::motion::{Motion, Still};
+use crate::stage::Moment;
 
 /// An image of the page: how large it is drawn, in page units.
 pub struct Shown {
@@ -95,6 +97,7 @@ pub struct Doc {
     places: HashMap<u64, u32>,
     /// The last edit on its way in.
     pub motion: Option<Motion>,
+    pub life: Life,
 }
 
 pub fn modified(path: &Path) -> Option<SystemTime> {
@@ -115,7 +118,7 @@ impl Doc {
     pub fn open(path: &Path, gpu: &Gpu) -> Result<Self> {
         let Read { file, pages, components, at, page, scene, still } = Read::new(path, None)?;
         let cameras = vec![None; file.doc.index.pages.len()];
-        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, places: HashMap::new(), motion: None };
+        let mut doc = Self { path: path.to_path_buf(), file, pages, at, page, upload: None, images: Vec::new(), cameras, selection: Vec::new(), components, gone: false, still, places: HashMap::new(), motion: None, life: Life::default() };
         doc.draw(&scene, gpu);
         Ok(doc)
     }
@@ -127,6 +130,7 @@ impl Doc {
     /// Uploads the page.
     fn draw(&mut self, scene: &Scene, gpu: &Gpu) {
         self.motion = None;
+        self.life.take(&self.page, &scene.joints);
         self.places = self.page.nodes.iter().zip(0..).filter(|(node, _)| !node.inside).map(|(node, at)| (node.guid, at)).collect();
         let old = std::mem::take(&mut self.images);
         self.images = shown(scene);
@@ -151,6 +155,7 @@ impl Doc {
         self.selection.clear();
         self.images.clear();
         self.upload = None;
+        self.life = Life::default();
         self.draw(&scene, gpu);
         Ok(())
     }
@@ -229,6 +234,30 @@ impl Doc {
         let mut before = self.still.clone();
         before.without(&self.page, &made);
         self.motion = Motion::new(&before, &self.still, &self.page, starts);
+        self.life.arrive(&self.page, starts);
+    }
+
+    /// Brings what is alive to this moment; whether some of it goes on by itself.
+    pub fn live(&mut self, touch: Touch, seen: Rect, calm: bool) -> bool {
+        let programs = self.upload.as_ref().is_some_and(|upload| upload.runs(seen));
+        if self.life.is_empty() && !programs {
+            return false;
+        }
+        self.life.step(&self.page, touch, seen, programs, calm)
+    }
+
+    pub fn moment(&self) -> Moment<'_> {
+        Moment { poses: &self.life.poses, time: self.life.time }
+    }
+
+    /// Whether something in a layer moves, by itself or for the pointer.
+    pub fn is_alive(&self, node: u32) -> bool {
+        self.life.within(&self.page, node) || self.upload.as_ref().is_some_and(|upload| upload.runs(bounds(&self.page, node)))
+    }
+
+    /// What is drawn for a layer and all in it.
+    pub fn span(&self, node: u32) -> std::ops::Range<usize> {
+        self.still.spans.get(node as usize).map_or(0..usize::MAX, |span| span.start as usize..span.end as usize)
     }
 
     /// Takes the file as another program left it: the same page, view and pick where they remain.
@@ -255,6 +284,7 @@ impl Doc {
         self.draw(&read.scene, gpu);
         if let Some(starts) = starts.filter(|_| self.page.guid == shown) {
             self.motion = Motion::new(&old, &self.still, &self.page, starts);
+            self.life.arrive(&self.page, starts);
         }
         self.selection = self.found(&picked);
         Ok(())
@@ -269,11 +299,11 @@ impl Doc {
         targets.iter().filter_map(|target| edit::locate(&self.file, &self.page, target)).collect()
     }
 
-    /// What is picked as code: each layer's own file, then those of the components it uses.
+    /// What is picked as React with Tailwind: each layer's own file, then those of the components it uses.
     pub fn code(&self) -> Result<String> {
         let index = &self.file.doc.index;
         let targets: Vec<_> = self.selection.iter().filter_map(|&node| index.find(self.page.nodes[node as usize].guid)).collect();
-        let generated = code::generate(&self.file, &self.components, &targets, Language::React)?;
+        let generated = code::generate(&self.file, &self.components, &targets, Language::Tailwind)?;
         let texts = generated.files.iter().filter_map(|file| Some((&file.path, std::str::from_utf8(&file.contents).ok()?)));
         Ok(texts.map(|(path, text)| format!("// ==> {path}\n{text}\n")).collect())
     }

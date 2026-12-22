@@ -103,9 +103,10 @@ fn print_files(generated: &Generated, out: &mut String) {
 pub fn export(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), String> {
     let language = match args.to.as_deref() {
         None | Some("react") => Some(Language::React),
+        Some("tailwind") => Some(Language::Tailwind),
         Some("html") => Some(Language::Html),
         Some("png") => None,
-        Some(other) => return Err(format!("--to takes react, html or png, not \"{other}\"")),
+        Some(other) => return Err(format!("--to takes react, tailwind, html or png, not \"{other}\"")),
     };
     if args.all && !args.rest.is_empty() {
         return Err(format!("--all exports every component, and \"{}\" names one: use one or the other", args.rest[0]));
@@ -228,15 +229,15 @@ pub fn shot(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
         // No layer answers to it: a page may, and is drawn whole.
         Err(error) => page(paths, query)?.ok_or(error)?,
     };
-    render(path, &id, args.scale.unwrap_or(2.0), args.bg.as_deref(), target)?;
-    out.push_str(&format!("{}\n", target.display()));
+    let times = render(args, path, &id, 2.0, target)?;
+    out.push_str(&format!("{}{times}\n", target.display()));
     Ok(())
 }
 
 /// A picture of layers named by their ids, joined by `+`, of one page.
 pub fn picture(args: &Args, path: &Path, ids: &str, to: &Path) -> Result<(), String> {
     ready(to)?;
-    render(path, ids, args.scale.unwrap_or(2.0), args.bg.as_deref(), to)
+    render(args, path, ids, 2.0, to).map(drop)
 }
 
 /// The one page a query names, by id or name.
@@ -275,12 +276,69 @@ fn ready(to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|error| format!("{}: {}", folder.display(), fastpencil_core::said(&error)))
 }
 
-fn render(path: &Path, id: &str, scale: f32, bg: Option<&str>, to: &Path) -> Result<(), String> {
-    let bg = bg.into_iter().flat_map(|color| ["--bg", color]);
-    match Command::new(app()?).arg("--shot").arg(path).arg(scale.to_string()).args(bg).arg(id).arg(to).stdout(Stdio::inherit()).output() {
-        Ok(done) => finished(&done),
-        Err(error) => Err(format!("the app did not start: {error}")),
+/// Draws layers of one file, at the moment the flags say. Says of a film when each frame is.
+fn render(args: &Args, path: &Path, id: &str, scale: f32, to: &Path) -> Result<String, String> {
+    let mut command = Command::new(app()?);
+    command.arg("--shot").arg(path).arg(args.scale.unwrap_or(scale).to_string());
+    if let Some(color) = &args.bg {
+        command.args(["--bg", color]);
     }
+    if let Some(at) = args.at {
+        command.args(["--at", &at.to_string()]);
+    }
+    if let Some(frames) = args.film {
+        command.args(["--film", &frames.to_string()]);
+    }
+    for (flag, over) in [("--hover", &args.hover), ("--press", &args.press)] {
+        let Some(over) = over else { continue };
+        let (_, found) = see::one(std::slice::from_ref(&path.to_owned()), over)?;
+        command.args([flag, &found.page.address(found.node)]);
+    }
+    let done = command.arg(id).arg(to).output().map_err(|error| format!("the app did not start: {error}"))?;
+    finished(&done)?;
+    if !done.stderr.is_empty() {
+        eprintln!("{}", String::from_utf8_lossy(&done.stderr).trim());
+    }
+    let times = String::from_utf8_lossy(&done.stdout);
+    Ok(if times.trim().is_empty() { String::new() } else { format!("  row by row, at {} ms", times.trim().replace(' ', ", ")) })
+}
+
+/// Tries the programs an edit brings on the GPU, before they are in a design. Nothing is asked
+/// of the app when it brings none.
+fn try_programs(edited: &[Edited]) -> Result<(), String> {
+    let mut texts: Vec<String> = edited.iter().flat_map(|edited| &edited.programs).map(|program| program.save("")).collect();
+    texts.sort();
+    texts.dedup();
+    let Some(app) = app().ok().filter(|_| !texts.is_empty()) else { return Ok(()) };
+    let started = Command::new(app).arg("--check").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let done = started.and_then(|mut child| {
+        use std::io::Write;
+        child.stdin.take().map_or(Ok(()), |mut input| input.write_all(texts.join("\0").as_bytes()))?;
+        child.wait_with_output()
+    });
+    finished(&done.map_err(|error| format!("the app did not start: {error}"))?)
+}
+
+/// The shaders there are, or the program of one, to start another from.
+pub fn shaders(args: &Args, ui: crate::ui::Ui, out: &mut String) -> Result<(), String> {
+    use fastpencil_core::shader;
+    if let Some(name) = args.rest.first() {
+        let source = shader::source(name).ok_or_else(|| select::unknown("shader", name, shader::ours().map(|(name, ..)| name)).to_string())?;
+        out.push_str(source);
+        return Ok(());
+    }
+    let numbers = |numbers: &[(String, f32)]| numbers.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join(" ");
+    if args.json {
+        let rows: Vec<_> = shader::ours().collect();
+        Json::list(&rows, |(name, does, values)| Json::Object(vec![("name", Json::text(*name)), ("does", Json::text(*does)), ("numbers", Json::text(numbers(values)))])).write(out);
+        out.push('\n');
+        return Ok(());
+    }
+    for (name, does, values) in shader::ours() {
+        out.push_str(&format!("{}  {does}\n{:14}{}\n", ui.bold(&format!("{name:<12}")), "", ui.dim(&numbers(&values))));
+    }
+    out.push_str(include_str!("shaders.txt"));
+    Ok(())
 }
 
 /// The script an `edit` runs: its one argument, or standard input for `-`.
@@ -397,6 +455,7 @@ pub fn edit(args: &Args, paths: &[PathBuf], marks: &Marks, out: &mut String) -> 
         return Err(format!("{}\nnothing was changed: fix it and send the whole script again", failed[0]));
     }
     let (mut files, edited): (Vec<(&Path, FigFile)>, Vec<Edited>) = ready.into_iter().map(|(path, (file, edited))| ((path.as_path(), file), edited)).unzip();
+    try_programs(&edited).map_err(|error| format!("{error}\nnothing was changed: fix it and send the whole script again"))?;
     FigFile::save_all(&mut files).map_err(|error| if several { format!("no file was changed: {error}") } else { error.to_string() })?;
     let mut told: Vec<String> = edited.iter().flat_map(|edited| edited.troubles.iter().cloned()).collect();
     let (areas, made): (Vec<Option<String>>, Vec<Vec<Made>>) = edited.into_iter().map(|edited| (edited.area, edited.made)).unzip();
@@ -414,10 +473,10 @@ pub fn edit(args: &Args, paths: &[PathBuf], marks: &Marks, out: &mut String) -> 
     }
     if let (Some(to), [(path, made)], [area]) = (&args.out, &changed[..], &areas[..]) {
         // The edit is saved, so a picture that fails is told without failing it.
-        let drawn = pictured(path, area.as_deref(), made).and_then(|(id, left)| render(path, &id, args.scale.unwrap_or(1.0), args.bg.as_deref(), to).map(|()| left));
+        let drawn = pictured(path, area.as_deref(), made).and_then(|(id, left)| render(args, path, &id, 1.0, to).map(|times| (left, times)));
         let told = match drawn {
-            Ok(0) => to.display().to_string(),
-            Ok(left) => format!("{}  ({left} more changed on other pages)", to.display()),
+            Ok((0, times)) => format!("{}{times}", to.display()),
+            Ok((left, times)) => format!("{}{times}  ({left} more changed on other pages)", to.display()),
             Err(error) => format!("saved, but not drawn: {error}"),
         };
         if args.json { eprintln!("{told}") } else { out.push_str(&format!("{told}\n")) }

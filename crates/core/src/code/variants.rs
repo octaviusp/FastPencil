@@ -29,11 +29,32 @@ pub struct Branch {
     pub root: Element,
 }
 
-/// One rule: a root class, the attributes and pseudo class on it, and the element under it.
+/// What must hold on a component's root for a rule to apply: the variant, and the state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Qualifier {
+    /// The attributes that pick the variant, with their values.
+    pub when: Vec<(String, String)>,
+    /// A pseudo class or an attribute selector; empty at rest.
+    pub state: &'static str,
+}
+
+impl Qualifier {
+    pub fn is_empty(&self) -> bool {
+        self.when.is_empty() && self.state.is_empty()
+    }
+
+    /// As a selector. The attributes add no weight, so what a use of the component sets wins.
+    fn selector(&self) -> String {
+        let picked: String = self.when.iter().map(|(attribute, value)| format!("[{attribute}=\"{value}\"]")).collect();
+        if picked.is_empty() { self.state.to_owned() } else { format!(":where({picked}){}", self.state) }
+    }
+}
+
+/// One rule: a root class, what must hold on it, and the element under it.
 #[derive(Debug)]
 pub struct Rule {
     pub root: String,
-    pub qualifier: String,
+    pub qualifier: Qualifier,
     pub child: Option<String>,
     pub part: Option<String>,
     pub css: Css,
@@ -131,11 +152,10 @@ fn same(a: &[String], b: &[String], mask: u32) -> bool {
     a.iter().zip(b).enumerate().all(|(axis, (x, y))| mask & (1 << axis) == 0 || x == y)
 }
 
-/// The attributes that pick a variant, adding no weight, so what a use of the component sets wins.
-fn attributes(choices: &[(usize, Choice)], values: &[String], mask: u32) -> String {
+/// The attributes that pick a variant, on the axes of `mask`.
+fn attributes(choices: &[(usize, Choice)], values: &[String], mask: u32) -> Vec<(String, String)> {
     let pairs = choices.iter().zip(values).enumerate().filter(|(axis, _)| mask & (1 << axis) != 0);
-    let picked: String = pairs.map(|(_, ((_, choice), value))| format!("[{}=\"{value}\"]", choice.attribute)).collect();
-    if picked.is_empty() { picked } else { format!(":where({picked})") }
+    pairs.map(|(_, ((_, choice), value))| (choice.attribute.clone(), value.clone())).collect()
 }
 
 const PSEUDO: [&str; 4] = [":hover", ":focus-visible", ":active", "disabled"];
@@ -143,7 +163,7 @@ const PSEUDO: [&str; 4] = [":hover", ":focus-visible", ":active", "disabled"];
 /// What the variants of one tree change, as `(pseudo order, qualifier, block, declaration)`.
 /// Each property is selected by only the axes that decide it, and a state's selector is never
 /// weaker than the rest rule it has to win over.
-fn restyles(choices: &[(usize, Choice)], variants: &[Variant], members: &[usize], button: bool) -> Vec<(usize, String, usize, (&'static str, String))> {
+fn restyles(choices: &[(usize, Choice)], variants: &[Variant], members: &[usize], button: bool) -> Vec<(usize, Qualifier, usize, (&'static str, String))> {
     let base = &variants[members[0]].root;
     fn over<'a>(base: &Element, variant: &'a Variant) -> Vec<Option<Block<'a>>> {
         let mut out = Vec::new();
@@ -180,7 +200,7 @@ fn restyles(choices: &[(usize, Choice)], variants: &[Variant], members: &[usize]
             let written = |value: Option<&str>| (property, value.map_or_else(|| undone(property), str::to_owned));
             for (values, found) in &at_rest {
                 if *found != at_rest[0].1 {
-                    out.push((0, attributes(choices, values, mask), block, written(*found)));
+                    out.push((0, Qualifier { when: attributes(choices, values, mask), state: "" }, block, written(*found)));
                 }
             }
             for (order, state) in states.iter().enumerate() {
@@ -190,21 +210,21 @@ fn restyles(choices: &[(usize, Choice)], variants: &[Variant], members: &[usize]
                     continue;
                 }
                 let mask = deciding(&rows, mask);
-                let pseudo = match (PSEUDO[order], button) {
+                let state = match (PSEUDO[order], button) {
                     ("disabled", true) => ":disabled",
                     ("disabled", false) => "[data-disabled]",
                     (pseudo, _) => pseudo,
                 };
                 for (row, _) in rows.iter().zip(&changes).filter(|(_, changed)| **changed) {
-                    out.push((order + 1, format!("{}{pseudo}", attributes(choices, row.0, mask)), block, written(row.1)));
+                    out.push((order + 1, Qualifier { when: attributes(choices, row.0, mask), state }, block, written(row.1)));
                 }
             }
         }
     }
     let mut seen = BTreeSet::new();
-    out.retain(|entry| seen.insert((entry.0, entry.1.clone(), entry.2, entry.3.clone())));
+    out.retain(|entry| seen.insert((entry.0, entry.1.selector(), entry.2, entry.3.clone())));
     // Pseudo classes of equal weight are ordered so that pressing beats hovering.
-    out.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+    out.sort_by_cached_key(|entry| (entry.0, entry.1.selector(), entry.2));
     out
 }
 
@@ -300,7 +320,7 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
         let mut names = Vec::new();
         classes(&root, &mut names);
         let root_class = names[0].clone().unwrap_or_default();
-        let rule = |qualifier: String, slot: &Slot, css: Css| Rule {
+        let rule = |qualifier: Qualifier, slot: &Slot, css: Css| Rule {
             root: root_class.clone(),
             qualifier,
             child: (slot.element > 0).then(|| names[slot.element].clone()).flatten(),
@@ -309,7 +329,7 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
         };
         let mut shared = BTreeSet::new();
         let first = |slot: &&Slot| slot.part.is_some() || names[slot.element].as_ref().is_none_or(|class| shared.insert(class.clone()));
-        rules.extend(slots.iter().filter(|slot| !slot.css.is_empty()).filter(first).map(|slot| rule(String::new(), slot, slot.css.clone())));
+        rules.extend(slots.iter().filter(|slot| !slot.css.is_empty()).filter(first).map(|slot| rule(Qualifier::default(), slot, slot.css.clone())));
         for group in restyled.chunk_by(|a, b| (a.0, &a.1, a.2) == (b.0, &b.1, b.2)) {
             let css = group.iter().map(|entry| entry.3.clone()).collect();
             rules.push(rule(group[0].1.clone(), &slots[group[0].2], css));
@@ -329,7 +349,7 @@ pub fn render(lowering: &mut Lowering, unit: &Unit) -> Rendered {
 }
 
 fn selector(rule: &Rule, class: &dyn Fn(&str) -> String) -> String {
-    let root = format!(".{}{}", class(&rule.root), rule.qualifier);
+    let root = format!(".{}{}", class(&rule.root), rule.qualifier.selector());
     // An element at rest is its own class; variants, states, and hooks reach it through the root.
     let mut selector = match &rule.child {
         Some(child) if rule.qualifier.is_empty() && rule.part.is_none() => format!(".{}", class(child)),
@@ -342,16 +362,17 @@ fn selector(rule: &Rule, class: &dyn Fn(&str) -> String) -> String {
     selector
 }
 
-/// The rules as a style sheet; `class` spells a class name. Variants that declare the same thing
-/// share one block, among rules of the same state so their order still holds.
+/// The rules as a style sheet; `class` spells a class name. Variants of one root that declare the
+/// same thing share one block, among rules of the same state: any other would go before the rule
+/// it is laid over.
 pub fn stylesheet(rules: &[Rule], class: &dyn Fn(&str) -> String) -> String {
-    let state = |rule: &Rule| PSEUDO.iter().position(|p| rule.qualifier.ends_with(p)).map_or(0, |at| at + 1);
-    let mut blocks: Vec<(usize, bool, &Css, Vec<String>)> = Vec::new();
+    let state = |rule: &Rule| PSEUDO.iter().position(|p| rule.qualifier.selector().ends_with(p)).map_or(0, |at| at + 1);
+    let mut blocks: Vec<(usize, Option<&str>, &Css, Vec<String>)> = Vec::new();
     for rule in rules {
-        let (state, varied) = (state(rule), !rule.qualifier.is_empty());
-        match blocks.iter_mut().find(|b| varied && b.1 && b.0 == state && *b.2 == rule.css) {
+        let (state, root) = (state(rule), (!rule.qualifier.is_empty()).then_some(rule.root.as_str()));
+        match blocks.iter_mut().find(|b| root.is_some() && b.1 == root && b.0 == state && *b.2 == rule.css) {
             Some(block) => block.3.push(selector(rule, class)),
-            None => blocks.push((state, varied, &rule.css, vec![selector(rule, class)])),
+            None => blocks.push((state, root, &rule.css, vec![selector(rule, class)])),
         }
     }
     let mut out = String::new();

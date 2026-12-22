@@ -12,7 +12,9 @@ use open_pencil_fig::model::{self, NodeChange, NodeType, NumberUnits, StackAlign
 use open_pencil_scene_graph::Variables;
 use open_pencil_scene_graph::bindings::{self, Target};
 
+use crate::acts::{self, Acts, KEPT};
 use crate::file::FigFile;
+use crate::shader::Shader;
 use crate::{Result, path};
 
 pub const NONE: u32 = u32::MAX;
@@ -90,9 +92,99 @@ pub enum Fit {
     Tile,
 }
 
+/// How a color goes over what is under it, by its names in CSS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    PlusLighter,
+}
+
+/// Each way to blend: its name in CSS, and in the format.
+const BLENDS: [(Blend, &str, &str); 17] = [
+    (Blend::Normal, "normal", "NORMAL"),
+    (Blend::Multiply, "multiply", "MULTIPLY"),
+    (Blend::Screen, "screen", "SCREEN"),
+    (Blend::Overlay, "overlay", "OVERLAY"),
+    (Blend::Darken, "darken", "DARKEN"),
+    (Blend::Lighten, "lighten", "LIGHTEN"),
+    (Blend::ColorDodge, "color-dodge", "COLOR_DODGE"),
+    (Blend::ColorBurn, "color-burn", "COLOR_BURN"),
+    (Blend::HardLight, "hard-light", "HARD_LIGHT"),
+    (Blend::SoftLight, "soft-light", "SOFT_LIGHT"),
+    (Blend::Difference, "difference", "DIFFERENCE"),
+    (Blend::Exclusion, "exclusion", "EXCLUSION"),
+    (Blend::Hue, "hue", "HUE"),
+    (Blend::Saturation, "saturation", "SATURATION"),
+    (Blend::Color, "color", "COLOR"),
+    (Blend::Luminosity, "luminosity", "LUMINOSITY"),
+    (Blend::PlusLighter, "plus-lighter", "LINEAR_DODGE"),
+];
+
+impl Blend {
+    pub fn named(word: &str) -> Option<Self> {
+        BLENDS.iter().find(|(_, css, _)| *css == word).map(|(blend, ..)| *blend)
+    }
+
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        BLENDS.iter().map(|(_, css, _)| *css)
+    }
+
+    pub fn css(self) -> &'static str {
+        BLENDS[self as usize].1
+    }
+
+    pub fn saved(self) -> &'static str {
+        BLENDS[self as usize].2
+    }
+
+    fn read(mode: Option<&model::BlendMode>) -> Self {
+        use model::BlendMode as M;
+        match mode {
+            Some(M::Multiply) => Self::Multiply,
+            Some(M::Screen) => Self::Screen,
+            Some(M::Overlay) => Self::Overlay,
+            Some(M::Darken) => Self::Darken,
+            Some(M::Lighten) => Self::Lighten,
+            Some(M::ColorDodge) => Self::ColorDodge,
+            Some(M::ColorBurn | M::LinearBurn) => Self::ColorBurn,
+            Some(M::HardLight) => Self::HardLight,
+            Some(M::SoftLight) => Self::SoftLight,
+            Some(M::Difference) => Self::Difference,
+            Some(M::Exclusion) => Self::Exclusion,
+            Some(M::Hue) => Self::Hue,
+            Some(M::Saturation) => Self::Saturation,
+            Some(M::Color) => Self::Color,
+            Some(M::Luminosity) => Self::Luminosity,
+            Some(M::LinearDodge) => Self::PlusLighter,
+            _ => Self::Normal,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
     Solid(Rgba),
+    /// One that does not just cover what is under it.
+    Blend(Blend, Box<Paint>),
+    /// Worked out for each pixel by a program.
+    Shader(Arc<Shader>),
     /// Stops along a gradient whose matrix takes the layer's unit square to the gradient's.
     Gradient { kind: GradientKind, stops: Vec<(f32, Rgba)>, matrix: [f32; 6], opacity: f32 },
     Image { hash: String, fit: Fit, matrix: [f32; 6], opacity: f32, size: [f32; 2], video: bool },
@@ -256,6 +348,13 @@ pub struct Node {
     pub pins: [Pin; 2],
     /// Out of its parent's auto layout.
     pub absolute: bool,
+    pub blend: Blend,
+    /// What it does over time and under the pointer.
+    pub acts: Option<Arc<Acts>>,
+    /// Its hover, press, enter, loop and shader as they were written, for those that read them.
+    pub said: Vec<(&'static str, String)>,
+    /// A program that draws the layer again from what the layer looks like.
+    pub filter: Option<Arc<Shader>>,
     pub text: Option<Box<Text>>,
     pub geometry: Option<Box<Geometry>>,
     /// The component an instance shows, or `NO_GUID`.
@@ -295,10 +394,18 @@ impl Node {
 }
 
 pub fn solid(paints: &[Paint]) -> Option<Rgba> {
-    paints.iter().rev().find_map(|paint| match paint {
-        Paint::Solid(color) => Some(*color),
-        _ => None,
-    })
+    paints.iter().rev().find_map(|paint| if let Paint::Solid(color) = paint.plain() { Some(*color) } else { None })
+}
+
+impl Paint {
+    /// The paint itself, however it blends.
+    pub fn plain(&self) -> &Self {
+        if let Self::Blend(_, paint) = self { paint } else { self }
+    }
+
+    pub fn blend(&self) -> Blend {
+        if let Self::Blend(blend, _) = self { *blend } else { Blend::Normal }
+    }
 }
 
 #[derive(Clone)]
@@ -382,7 +489,7 @@ fn paint(paint: &model::Paint) -> Option<Paint> {
         let stops = paint.stops.iter().flatten().map(|stop| (stop.position as f32, rgba(&stop.color, 1.0))).collect::<Vec<_>>();
         (!stops.is_empty()).then_some(Paint::Gradient { kind, stops, matrix: matrix(paint.transform.as_ref()), opacity: opacity as f32 })
     };
-    match paint.r#type.as_ref()? {
+    let made = match paint.r#type.as_ref()? {
         T::Solid => Some(Paint::Solid(rgba(paint.color.as_ref()?, opacity))),
         T::GradientLinear => gradient(GradientKind::Linear),
         T::GradientRadial => gradient(GradientKind::Radial),
@@ -402,8 +509,21 @@ fn paint(paint: &model::Paint) -> Option<Paint> {
             Some(Paint::Image { hash, fit, matrix: matrix(paint.transform.as_ref()), opacity: opacity as f32, size, video })
         }
         _ => None,
-    }
+    }?;
+    Some(match Blend::read(paint.blend_mode.as_ref()) {
+        Blend::Normal => made,
+        blend => Paint::Blend(blend, Box::new(made)),
+    })
 }
+
+/// What FastPencil keeps in a layer that the format has no place for: its shader, and what it does.
+pub fn kept<'a>(record: &'a NodeChange, key: &str) -> Option<&'a str> {
+    let ours = |data: &&model::PluginData| data.plugin_id.as_deref() == Some(PLUGIN) && data.key.as_deref() == Some(key);
+    record.plugin_data()?.iter().find(ours)?.value.as_deref()
+}
+
+/// Whose data [`kept`] reads.
+pub const PLUGIN: &str = "fastpencil";
 
 fn paints(list: Option<&Vec<model::Paint>>) -> Vec<Paint> {
     list.into_iter().flatten().filter_map(paint).collect()
@@ -836,6 +956,41 @@ fn mode(record: &NodeChange, variables: &Variables) -> Option<String> {
     set.min_by_key(|(default, _)| *default).map(|(_, name)| name)
 }
 
+/// The color of a token by its id, in the modes a layer is in.
+fn token_color(variables: &Variables, id: &str, mode: &dyn Fn(&str) -> Option<String>) -> Option<Rgba> {
+    let variable = variables.variable(&format!("VariableID:{id}")).or_else(|| variables.variable(id))?;
+    let mode = |collection: &str| mode(collection).unwrap_or_else(|| variables.default_mode(collection).to_owned());
+    match variables.resolve_in(&variable.id, &mode, &mut Default::default())? {
+        open_pencil_scene_graph::variables::Literal::Color(color) => Some([color.r, color.g, color.b, color.a].map(|part| part as f32)),
+        _ => None,
+    }
+}
+
+/// A kept text with its tokens by their names, for people.
+fn token_names(variables: &Variables, text: String) -> String {
+    acts::tokens(&text).into_iter().map(str::to_owned).collect::<Vec<_>>().iter().fold(text, |text, token| {
+        let name = variables.variable(&token[1..]).map(|variable| format!("${}", variable.name));
+        name.map_or_else(|| text.clone(), |name| text.replace(token, &name))
+    })
+}
+
+/// The mode a layer shows a collection in, set by itself or by one around it.
+fn shown_mode(values: &open_pencil_fig::Properties<'_>, expansion: &open_pencil_fig::Expansion, mut at: OccurrenceId, collection: &str) -> Option<String> {
+    while at != OccurrenceId::NONE {
+        let record = values.of(at).ok()?;
+        let entries = record.variable_mode_by_set_map().and_then(|map| map.entries.as_ref());
+        let found = entries.into_iter().flatten().find(|entry| {
+            let set = entry.variable_set_id.as_ref().and_then(|set| set.guid.as_ref());
+            set.is_some_and(|set| guid_string(set.packed()) == collection)
+        });
+        if let Some(mode) = found.and_then(|entry| entry.variable_mode_id.as_ref()) {
+            return Some(guid_string(mode.packed()));
+        }
+        at = expansion.occurrences[at].parent;
+    }
+    None
+}
+
 pub fn variables(file: &FigFile) -> Variables {
     Variables::read(&file.doc).map(|(variables, _)| variables).unwrap_or_default()
 }
@@ -896,6 +1051,17 @@ pub fn build(file: &FigFile, variables: &Variables, at: usize) -> Result<Page> {
         let local = record.transform().map_or(Affine::IDENTITY, |m| Affine::new([m.m00, m.m10, m.m01, m.m11, m.m02, m.m12]));
         let kind = kind(&record);
         let own = layout(&record);
+        let said: Vec<(&'static str, String)> = KEPT.iter().filter_map(|key| Some((*key, kept(&record, key).filter(|text| !text.is_empty())?.to_owned()))).collect();
+        let plain = if said.iter().any(|(_, text)| text.contains('$')) {
+            let color = |id: &str| token_color(variables, id, &|collection| shown_mode(&values, &expansion, occurrence, collection));
+            said.iter().map(|(key, text)| (*key, acts::colored(text, color))).collect()
+        } else {
+            said.clone()
+        };
+        let shader = plain.iter().find(|(key, _)| *key == "shader").and_then(|(_, text)| Shader::saved(text).ok()).map(Arc::new);
+        let (filter, shader) = if shader.as_ref().is_some_and(|shader| shader.uses.content) { (shader, None) } else { (None, shader) };
+        let mut fills = paints(record.fill_paints());
+        fills.extend(shader.map(Paint::Shader));
         let frame = matches!(kind, Kind::Frame | Kind::Component | Kind::ComponentSet | Kind::Instance | Kind::Section);
         let node = Node {
             guid: doc.index.records[place.record].guid,
@@ -915,13 +1081,17 @@ pub fn build(file: &FigFile, variables: &Variables, at: usize) -> Result<Page> {
             clips: frame && kind != Kind::Section && record.frame_mask_disabled() != Some(true),
             mask: record.mask() == Some(true),
             radii: radii(&record, w as f32, h as f32),
-            fills: paints(record.fill_paints()),
+            fills,
             stroke: stroke(&record).map(Box::new),
             effects: effects(&record),
             sizing: sizing(&record, own.as_ref(), above.and_then(|above| above.layout.as_deref())),
             layout: own.map(Box::new),
             pins: [record.horizontal_constraint(), record.vertical_constraint()].map(pin),
             absolute: record.stack_positioning() == Some(&model::StackPositioning::Absolute),
+            blend: Blend::read(record.blend_mode()),
+            acts: Acts::of(&plain).map(Arc::new),
+            said: said.into_iter().map(|(key, text)| (key, token_names(variables, text))).collect(),
+            filter,
             text: (kind == Kind::Text).then(|| Box::new(text(&record))),
             geometry: geometry(file, &record, w, h).map(Box::new),
             component: if kind == Kind::Instance { place.expands } else { NO_GUID },

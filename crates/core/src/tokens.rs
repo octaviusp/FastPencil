@@ -1,6 +1,10 @@
 //! Variables as design tokens: every mode's value, and the CSS custom property sheet the
 //! generated code reads.
 
+mod theme;
+
+pub use theme::{Space, Theme};
+
 use std::collections::{BTreeMap, HashMap};
 
 use open_pencil_scene_graph::Variables;
@@ -121,19 +125,18 @@ pub fn css_names(variables: &Variables) -> HashMap<String, String> {
 }
 
 /// Every variable's CSS value with each collection in its mode called `theme`, or its default.
-fn values(variables: &Variables, theme: Option<&str>) -> BTreeMap<String, String> {
+fn values(variables: &Variables, names: &HashMap<String, String>, theme: Option<&str>) -> BTreeMap<String, String> {
     let mode_for = |id: &str| {
         let named = theme.and_then(|theme| variables.collection(id)?.modes.iter().find(|mode| slug(&mode.name) == theme));
         named.map_or_else(|| variables.default_mode(id).to_owned(), |mode| mode.id.clone())
     };
-    let names = css_names(variables);
     let mut memo = Memo::new();
     names
-        .into_iter()
+        .iter()
         .filter_map(|(id, name)| {
-            let value = variables.resolve_in(&id, &mode_for, &mut memo)?;
-            let text = literal(&variables.variable(&id)?.name, &value);
-            (!text.is_empty()).then_some((name, text))
+            let value = variables.resolve_in(id, &mode_for, &mut memo)?;
+            let text = literal(&variables.variable(id)?.name, &value);
+            (!text.is_empty()).then(|| (name.clone(), text))
         })
         .collect()
 }
@@ -148,7 +151,12 @@ fn block(selector: &str, values: &BTreeMap<String, String>) -> String {
 /// `:root` holds the default modes; each other mode name is a `[data-theme]` block holding what
 /// changes, resolved as a whole so aliases across collections follow the theme.
 pub fn css(variables: &Variables) -> String {
-    let base = values(variables, None);
+    sheet(variables, &css_names(variables))
+}
+
+/// The sheet with each variable under the custom property `names` gives it.
+fn sheet(variables: &Variables, names: &HashMap<String, String>) -> String {
+    let base = values(variables, names, None);
     if base.is_empty() {
         return String::new();
     }
@@ -176,7 +184,7 @@ pub fn css(variables: &Variables) -> String {
     }
     let mut out = block(&selector, &base);
     for theme in themes {
-        let mut changed = values(variables, Some(&theme));
+        let mut changed = values(variables, names, Some(&theme));
         changed.retain(|name, value| base.get(name) != Some(value));
         if !changed.is_empty() {
             out.push('\n');

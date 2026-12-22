@@ -15,7 +15,7 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGColorSpace;
 use objc2_foundation::*;
-use objc2_metal::{MTLCommandBuffer, MTLCommandQueue};
+use objc2_metal::{MTLTexture, MTLCommandBuffer, MTLCommandQueue};
 use objc2_quartz_core::{CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate, CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer, kCAGravityTopLeft};
 
 use crate::bell::Bell;
@@ -121,6 +121,11 @@ define_class!(
                 self.ivars().loader.rest();
             }
             self.with(|viewer| self.ivars().loader.take(viewer));
+        }
+
+        #[unsafe(method(programReady))]
+        fn program_ready(&self) {
+            self.with(|viewer| viewer.stale = true);
         }
 
         #[unsafe(method(filesChanged))]
@@ -335,6 +340,8 @@ impl View {
         shared.0.set(Some(NonNull::from(&*view).cast()));
         std::mem::forget(std::sync::Arc::clone(&shared));
         let waker = std::sync::Arc::clone(&shared);
+        view.ivars().viewer.borrow().gpu.wake_with(move || waker.call(sel!(programReady)));
+        let waker = std::sync::Arc::clone(&shared);
         view.ivars().viewer.borrow_mut().intake = Intake::new(move || waker.call(sel!(filesChanged)));
         // SAFETY: the types are AppKit's own names.
         let kinds = unsafe { [NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardTypeHTML, NSPasteboardTypeString] };
@@ -472,10 +479,22 @@ impl View {
         }
         let begun = Instant::now();
         let drawable = update.drawable();
+        // Glass reads what is drawn so far, which a drawable allows only when told in advance.
+        let reads = viewer.doc().and_then(|doc| doc.upload.as_ref()).is_some_and(crate::gpu::Upload::looks_under);
+        if state.layer.framebufferOnly() == reads {
+            state.layer.setFramebufferOnly(!reads);
+        }
+        if reads && drawable.texture().isFramebufferOnly() {
+            return;
+        }
+        if viewer.gpu.recover() {
+            viewer.fail("A shader took the GPU too long and was stopped");
+        }
         let Some(commands) = viewer.gpu.queue.commandBuffer() else { return };
         state.painter.borrow_mut().paint(&mut viewer, &state.loader, &commands, &drawable.texture());
         commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
         commands.commit();
+        viewer.gpu.watch(&commands);
         if let Some(bench) = bench.as_mut() {
             bench.drew(begun.elapsed(), &commands);
         }

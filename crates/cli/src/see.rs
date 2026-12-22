@@ -108,6 +108,9 @@ pub fn show(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<
     out.push_str(&ascii::wireframe(&page, node, ui.width));
     let width = properties.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
     for (name, value) in &properties {
+        // A program goes by its first line, which has its name, colors and numbers.
+        let whole = value.split_once('\n').map(|(head, program)| format!("{}  ({} lines of GLSL, whole with --json)", head.trim(), program.lines().count()));
+        let value = whole.as_ref().unwrap_or(value);
         out.push_str(&format!("  {name:width$}  {}\n", clip(value, ui.width.saturating_sub(width + 4).max(40))));
     }
     if !children.is_empty() {

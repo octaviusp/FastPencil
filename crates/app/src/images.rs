@@ -96,3 +96,25 @@ pub fn png(pixels: &mut Pixels) -> Option<Vec<u8>> {
         destination.finalize().then(|| data.to_vec())
     }
 }
+
+/// Pictures of one size side by side, in rows, with a little room between them.
+pub fn tiled(pictures: &[Pixels]) -> Pixels {
+    let Some(Pixels { width, height, .. }) = pictures.first() else { return Pixels { width: 0, height: 0, bytes: Vec::new() } };
+    // About as wide as it is tall, so a reader sees each as large as can be.
+    let across = (1..=pictures.len()).min_by_key(|&across| {
+        let rows = pictures.len().div_ceil(across);
+        (across * width).max(rows * height) + (across * rows - pictures.len()) * width / 4
+    });
+    let (across, gap) = (across.unwrap_or(1), 8);
+    let rows = pictures.len().div_ceil(across);
+    let (whole_w, whole_h) = (across * (width + gap) - gap, rows * (height + gap) - gap);
+    let mut bytes = vec![0; whole_w * whole_h * 4];
+    for (at, picture) in pictures.iter().enumerate() {
+        let (left, top) = ((at % across) * (width + gap), (at / across) * (height + gap));
+        for (row, line) in picture.bytes.chunks_exact(width * 4).enumerate() {
+            let from = ((top + row) * whole_w + left) * 4;
+            bytes[from..from + line.len()].copy_from_slice(line);
+        }
+    }
+    Pixels { width: whole_w, height: whole_h, bytes }
+}

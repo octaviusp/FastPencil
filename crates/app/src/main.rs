@@ -11,6 +11,7 @@ mod home;
 mod icons;
 mod images;
 mod intake;
+mod life;
 mod motion;
 mod over;
 mod paint;
@@ -20,6 +21,7 @@ mod play;
 mod reader;
 mod script;
 mod shot;
+mod stage;
 mod thumbs;
 mod ui;
 mod viewer;
@@ -34,6 +36,7 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
         ["--shot", file, scale, ref wanted @ ..] => shot::run(file.as_ref(), scale.parse().unwrap_or(1.0), wanted),
+        ["--check"] => std::io::read_to_string(std::io::stdin()).map_err(|error| error.to_string()).and_then(|text| shot::check(&text)),
         ["--ui", file, to, steps] => script::run(file.as_ref(), to.as_ref(), steps),
         ["--bench", file, ref rest @ ..] => {
             let seconds = rest.first().and_then(|text| text.parse().ok()).unwrap_or(10.0);

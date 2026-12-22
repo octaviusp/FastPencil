@@ -104,14 +104,15 @@ pub(super) fn positive(key: &str, value: &str, number: f32, variable: Option<u64
     Ok(number.max(0.0))
 }
 
-/// `#RGB`, `#RRGGBB` or `#RRGGBBAA`; the `#` may be left out where a shell would eat it.
+/// `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA`; the `#` may be left out where a shell would eat it.
 pub fn hex(text: &str) -> Option<[f32; 4]> {
     let digits = text.strip_prefix('#').unwrap_or(text);
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let wide: String = match digits.len() {
-        3 => digits.chars().flat_map(|digit| [digit, digit]).collect(),
+        // Four digits with no # are a number.
+        3 | 4 if digits.len() == 3 || digits.len() < text.len() => digits.chars().flat_map(|digit| [digit, digit]).collect(),
         6 | 8 => digits.into(),
         _ => return None,
     };

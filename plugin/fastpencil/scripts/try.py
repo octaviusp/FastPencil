@@ -15,7 +15,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WALKS = [ROOT / f"skills/{name}/SKILL.md" for name in ("fastpencil", "component-reuse")]
+WALKS = [ROOT / "skills" / name for name in ("fastpencil/SKILL.md", "fastpencil/effects.md", "fastpencil/tailwind.md", "component-reuse/SKILL.md")]
 BLOCK = re.compile(r"```(?:bash|sh)\n(.*?)```", re.S)
 
 
@@ -68,9 +68,9 @@ def main() -> int:
             failed += 1
             print(f"FAIL {skill.relative_to(ROOT)}: {done.stderr.strip()}")
         images = sorted(Path(folder).rglob("*.png"))
-        print(f"{skill.parent.name:24} {'FAILED' if done.returncode else 'ok':7} {len(images)} images")
+        print(f"{skill.parent.name + "/" + skill.stem:32} {'FAILED' if done.returncode else 'ok':7} {len(images)} images")
         for image in images if keep else []:
-            (keep / f"{skill.parent.name}-{image.name}").write_bytes(image.read_bytes())
+            (keep / f"{skill.parent.name}-{skill.stem}-{image.name}").write_bytes(image.read_bytes())
 
     for skill in sorted(ROOT.glob("skills/**/*.md")):
         blocks = BLOCK.findall(skill.read_text(encoding="utf-8"))

@@ -86,6 +86,18 @@ Tailwind CSS v4 defines its default palette in oklch. Custom themes should follo
 
 This gives you `bg-brand-500`, `text-brand-200`, etc. automatically.
 
+When a token changes with the mode, keep its values in variables and hand them over with `@theme inline`, so that one class serves both:
+
+```css
+:root { --accent: oklch(0.511 0.23 277); }
+[data-theme="dark"] { --accent: oklch(0.785 0.104 275); }
+@theme inline { --color-accent: var(--accent); }
+```
+
+### Gradients
+
+`bg-linear-to-r/oklch` (or `/oklab`, the default) keeps the middle of two vivid colors clean. `bg-linear-135`, `bg-radial-[at_50%_0%]` and `bg-conic-180` replace the arbitrary values version 3 needed.
+
 ### Opacity modifiers
 
 Tailwind's opacity modifier syntax works with oklch:

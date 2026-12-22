@@ -1,12 +1,14 @@
 //! FastPencil's document core: open a `.fig`, build what a screen or a terminal shows from it,
 //! and write edits back without touching the rest of the file.
 
+pub mod acts;
 pub mod ascii;
 pub mod code;
 pub mod components;
 pub mod coretext;
 pub mod edit;
 pub mod file;
+pub mod gradient;
 pub mod highlight;
 pub mod kiwi;
 pub mod lint;
@@ -14,8 +16,10 @@ pub mod live;
 pub mod media;
 pub mod page;
 pub mod path;
+pub mod rig;
 pub mod scene;
 pub mod select;
+pub mod shader;
 pub mod tokens;
 pub mod workspace;
 

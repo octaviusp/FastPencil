@@ -1,0 +1,11 @@
+
+USE    shader="aurora #0B0B12 #7C3AED #06B6D4 speed=0.5"     a name, up to 8 colors, and numbers; none undoes it
+OWN    shader="my.glsl #7C3AED"   or the program itself in place of the file. `fastpencil shaders aurora` prints one to start from
+WRITE  vec4 paint(vec2 uv) { return vec4(ramp(uv.x), 1.0); }     GLSL ES 3; uv goes from 0 to 1, right and down
+  uniform float name = 1.0;      a number that shader="… name=2" sets
+  time size mouse hover press    seconds, pixels, the pointer in uv, and how far each has gone from 0 to 1
+  colors[i] count ramp(t)        the colors given, how many, and all of them as a gradient
+  hash noise fbm rot shape(uv)   chance, clouds, a turn, and pixels to the layer's edge (below 0 inside)
+  content(uv)                    the layer itself: the shader is then a filter over it and all in it
+  behind(uv, blur)               what is under the layer: glass, lenses
+A Shadertoy program, with mainImage, works as it is. One that does not compile, or never ends, changes nothing.

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::cascade::Look;
 use super::element::{Arg, Content, Element};
 use super::names::quoted;
 use super::props::Field;
@@ -15,6 +16,8 @@ pub fn is_state_axis(axis: &Axis) -> bool {
 
 struct Writer<'a> {
     units: &'a [Rendered],
+    /// The utilities of each class; none where a CSS module has them.
+    look: Option<&'a Look>,
     hooked: bool,
     /// Props and components the module ends up naming: only those are declared.
     used: BTreeSet<String>,
@@ -41,8 +44,9 @@ fn attribute(name: &str, value: &str) -> String {
     if plain { format!("{name}=\"{value}\"") } else { format!("{name}={{{}}}", quoted(value)) }
 }
 
-fn class_reference(class: &str) -> String {
-    format!("styles.{class}")
+/// Utilities as JavaScript, each exactly as the class is: Tailwind reads the source, not its value.
+fn utilities(list: &str) -> String {
+    if list.contains('\\') { format!("String.raw`{list}`") } else { format!("\"{list}\"") }
 }
 
 fn flag(content: &Content) -> String {
@@ -99,16 +103,21 @@ impl Writer<'_> {
             }
             None => element.tag.to_owned(),
         };
-        match (root, element.class.as_deref()) {
-            (Some(_), Some(class)) => {
+        // What the element's class is, as an expression and as an attribute.
+        let class = element.class.as_deref().and_then(|class| match self.look {
+            None => Some((format!("styles.{class}"), format!("className={{styles.{class}}}"))),
+            Some(look) => look.get(class).filter(|list| !list.is_empty()).map(|list| (utilities(list), format!("className=\"{list}\""))),
+        });
+        match (root, class) {
+            (Some(_), Some((class, _))) => {
                 self.used.insert("className".into());
-                attributes.push(format!("className={{[{}, className].filter(Boolean).join(' ')}}", class_reference(class)));
+                attributes.push(format!("className={{[{class}, className].filter(Boolean).join(' ')}}"));
             }
             (Some(_), None) => {
                 self.used.insert("className".into());
                 attributes.push("className={className}".into());
             }
-            (None, Some(class)) => attributes.push(format!("className={{{}}}", class_reference(class))),
+            (None, Some((_, attribute))) => attributes.push(attribute),
             (None, None) => {}
         }
         for (key, value) in &element.attributes {
@@ -312,10 +321,10 @@ fn props(unit: &Rendered, used: &BTreeSet<String>) -> Props {
     Props { fields, parameters }
 }
 
-/// The module for one component.
-pub fn module(units: &[Rendered], at: usize) -> String {
+/// The module for one component, with its utilities or beside a CSS module.
+pub fn module(units: &[Rendered], at: usize, look: Option<&Look>) -> String {
     let unit = &units[at];
-    let mut writer = Writer { units, hooked: unit.hooked, used: BTreeSet::new(), imports: BTreeSet::new() };
+    let mut writer = Writer { units, look, hooked: unit.hooked, used: BTreeSet::new(), imports: BTreeSet::new() };
     let body = writer.body(unit);
     let props = props(unit, &writer.used);
 
@@ -327,7 +336,7 @@ pub fn module(units: &[Rendered], at: usize) -> String {
     for import in writer.imports.iter().filter(|name| **name != unit.name) {
         out.push_str(&format!("import {{ {import} }} from './{import}'\n"));
     }
-    if body.contains("styles.") {
+    if look.is_none() && body.contains("styles.") {
         out.push_str(&format!("import styles from './{}.module.css'\n", unit.name));
     }
     if !out.is_empty() {

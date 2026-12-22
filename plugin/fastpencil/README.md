@@ -12,7 +12,7 @@ request ─> fastpencil ────────┬─> fastpencil CLI ─> .fig
 
 | Group | Skills |
 | --- | --- |
-| Playbook | `fastpencil`, `component-reuse` |
+| Playbook | `fastpencil`, with its pages on effects and Tailwind 4; `component-reuse` |
 | Review | `better-interface`, `interface-review`, `better-accessibility`, `better-colors`, `better-layout`, `better-typography`, `better-ui`, `better-writing` |
 | Motion | `add-stacked-animations` |
 | Design and web | `make-website-responsive`, `web-performance`, `sitemap`, `logo-design` |

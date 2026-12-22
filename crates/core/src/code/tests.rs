@@ -37,7 +37,7 @@ fn imports_the_components_it_uses() {
 
 #[test]
 fn is_the_same_every_time() {
-    for language in [Language::React, Language::Html] {
+    for language in [Language::React, Language::Tailwind, Language::Html] {
         let (a, b) = (generate_all("slots.fig", language), generate_all("slots.fig", language));
         let flat = |g: &Generated| g.files.iter().map(|f| (f.path.clone(), f.contents.clone())).collect::<Vec<_>>();
         assert_eq!(flat(&a), flat(&b));
@@ -185,4 +185,50 @@ fn a_variant_picks_its_look_without_outweighing_the_use_of_it() {
     let sheets = generated.files.iter().filter(|file| file.path.ends_with(".module.css")).map(|file| std::str::from_utf8(&file.contents).unwrap());
     let picks: Vec<&str> = sheets.flat_map(str::lines).filter(|line| line.starts_with(".root") && line.contains("=\"")).filter(|line| !line.contains("data-part")).collect();
     assert!(!picks.is_empty() && picks.iter().all(|line| line.contains(":where([data-")), "{picks:?}");
+}
+
+#[test]
+fn tailwind_names_tokens_by_their_kind_and_keeps_every_mode() {
+    let script = "token \"Color/Accent\" #4F46E5 Dark=#A5B4FC; token \"Surface/Paper\" #FFFFFF Dark=#000000; token \"Radius/Card\" 10; token \"Spacing/16\" 16; token \"Color/Base\" #111111; token Spacing 6
+        new frame Card in \"Page 1\" layout=column w=200 h=100 fill=$Color/Accent radius=$Radius/Card padding=$Spacing/16 gap=$Spacing stroke=$Surface/Paper; new text Word in Card text=Hi fontSize=16 lineHeight=24px fill=$Color/Base";
+    let generated = generate_script(script, &["Card"], Language::Tailwind);
+    let card = read(&generated, "Card.tsx");
+    // `p-16` and `text-base` are Tailwind's own, so those tokens go by their variable.
+    for class in ["bg-accent", "rounded-card", "border-surface-paper", "p-(--spacing-16)", "gap-design-spacing", "text-(--color-base)", "text-[16px]"] {
+        assert!(card.contains(class), "no {class} in {card}");
+    }
+    let theme = read(&generated, "theme.css");
+    let inline = &theme[theme.find("@theme inline {").unwrap()..];
+    assert!(theme.contains("@import \"tailwindcss\";") && theme.contains("[data-theme=\"dark\"] {\n  --color-accent: #a5b4fc;\n  --surface-paper: #000000;\n}"), "{theme}");
+    assert!(inline.contains("--color-surface-paper: var(--surface-paper);") && inline.contains("--radius-card: var(--radius-card);"), "{inline}");
+    // The step of Tailwind's own scale is not the design's to change.
+    assert!(!theme.contains("  --spacing:") && !inline.contains("--spacing-16:"), "{theme}");
+}
+
+#[test]
+fn tailwind_says_on_its_own_what_a_copy_changes() {
+    let script = format!("{NESTED} set @8/Price fontSize=40 lineHeight=44px; set @8/Chip/Word fontSize=18");
+    let generated = generate_script(&script, &["Screen"], Language::Tailwind);
+    let screen = read(&generated, "Screen.tsx");
+    let card = "className=\"gap-0.5! self-stretch p-5! w-auto! **:data-[part=card-price]:text-[40px] **:data-[part=card-price]:leading-11 **:data-[part=card-chip]:**:data-[part=chip-word]:text-[18px]\"";
+    let sorted = |list: &str| list.split(['"', ' ']).map(str::to_owned).collect::<BTreeSet<_>>();
+    let line = screen.lines().find(|line| line.contains("card-price")).unwrap();
+    assert_eq!(sorted(line.trim()), sorted(card), "{screen}");
+    assert!(screen.contains("<Card />"));
+    assert!(read(&generated, "Card.tsx").contains(" data-part=\"card-price\""));
+    assert!(!generated.files.iter().any(|file| file.path.ends_with(".module.css") || file.path.ends_with(".d.ts")));
+}
+
+#[test]
+fn tailwind_writes_variants_and_states_as_static_classes() {
+    let generated = generate_all("gold-preview.fig", Language::Tailwind);
+    let button = read(&generated, "Button.tsx");
+    for class in ["group/button ", "group-data-[style=ghost]/button:bg-transparent", "group-hover/button:", "group-focus-visible/button:", "group-data-disabled/button:opacity-50", "**:data-[part=button2-placeholder]:text-"] {
+        assert!(button.contains(class), "no {class}");
+    }
+    assert!(read(&generated, "Lists.tsx").contains(" hover:"));
+    for file in generated.files.iter().filter(|file| file.path.ends_with(".tsx")) {
+        let text = String::from_utf8_lossy(&file.contents);
+        assert!(!text.contains("styles.") && !text.contains("unset") && !text.contains("className=\"\""), "{}", file.path);
+    }
 }

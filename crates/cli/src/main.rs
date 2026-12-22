@@ -93,6 +93,7 @@ fn run(args: &Args, out: &mut String) -> Result<(), String> {
         Command::Brief => team::brief(args, &files()?, out),
         Command::Done => team::done(args, &files()?, out),
         Command::Fonts => look::fonts(args, out),
+        Command::Shaders => make::shaders(args, ui, out),
         Command::Lint => see::lint(args, &files()?, ui, out),
         Command::New => make::new(args, out),
         Command::Open => make::open(args),

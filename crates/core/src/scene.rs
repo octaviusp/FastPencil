@@ -8,13 +8,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Vec2};
 
+use crate::acts::{Act, On, number};
 use crate::coretext::{self, Font};
 use crate::file::FigFile;
-use crate::page::{Align, Effect, Fit, GradientKind, NONE, Node, Page, Paint, Place, Rgba, Stroke, Text, TextAlign, TextStyle};
+use crate::page::{Align, Blend, Effect, Fit, GradientKind, NONE, Node, Page, Paint, Place, Rgba, Stroke, Text, TextAlign, TextStyle};
 use crate::path;
+use crate::rig::Joint;
+use crate::shader::Shader;
 
 /// What a primitive's `kind` tells the shader to compute.
 pub mod kind {
@@ -31,6 +35,31 @@ pub mod kind {
     /// Lights that run along a rounded box's edge: `params[0]` is how far around, from 0 to 1,
     /// and `params[1]` how far they shine.
     pub const LIGHT: u32 = 5;
+}
+
+/// What a primitive's `paint_kind` says its `paint` is.
+pub mod paint {
+    pub const COLOR: u32 = 0;
+    pub const GRADIENT: u32 = 1;
+    pub const IMAGE: u32 = 2;
+    /// A program works it out.
+    pub const SHADER: u32 = 3;
+    /// What was drawn apart: the layer its cut is about.
+    pub const LAYER: u32 = 4;
+    /// What is under it by then.
+    pub const BEHIND: u32 = 5;
+}
+
+/// What a primitive is to the layer whose pose it has, so that an act can change it. The act that
+/// brings another shadow or fill goes in the second byte.
+pub mod role {
+    /// Something inside the layer, or of one that does nothing.
+    pub const NONE: u32 = 0;
+    pub const FILL: u32 = 1;
+    pub const STROKE: u32 = 2;
+    pub const SHADOW: u32 = 3;
+    pub const OTHER_SHADOW: u32 = 4;
+    pub const OTHER_FILL: u32 = 5;
 }
 
 /// One thing to draw. The layout is the shader's.
@@ -52,9 +81,12 @@ pub struct Prim {
     /// Its clip, or `u32::MAX`.
     pub clip: u32,
     pub opacity: f32,
-    /// `0` a color, `1` a gradient, `2` an image.
+    /// What `paint` is, one of [`paint`].
     pub paint_kind: u32,
-    pub spare: [u32; 2],
+    /// The pose it lies on, by its place after [`Scene::joints`]; 0 is the page itself.
+    pub pose: u32,
+    /// What it is to that pose, one of [`role`].
+    pub role: u32,
 }
 
 /// A box that hides what falls outside it. Boxes along the axes fold into `bounds`; a rounded or
@@ -68,9 +100,55 @@ pub struct Clip {
     pub offset: [f32; 2],
     /// The clip this one is inside that also needs testing, or `u32::MAX`.
     pub parent: u32,
+    /// 1 when it is tested, and 2 more when it is the box of the layer whose pose it has, which
+    /// the rest of the bits are.
     pub tested: u32,
     pub rect: [f32; 4],
     pub radii: [f32; 4],
+}
+
+impl Clip {
+    fn is_tested(&self) -> bool {
+        self.tested & 1 == 1
+    }
+
+    fn pose(&self) -> u32 {
+        self.tested >> 2
+    }
+}
+
+/// Primitives that are not drawn in one go with those around them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut {
+    pub prims: std::ops::Range<u32>,
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum What {
+    /// Painted by a program of [`Scene::programs`].
+    Program(u32),
+    /// Each blends in a way that has to see what is there.
+    Blend,
+    /// They show what is under them, blurred by this deviation.
+    Behind(f32),
+    /// Drawn apart, and then by the first of them.
+    Layer(Layer),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    /// The pose it lies on, and whether that is of this very layer, whose blur it then is.
+    pub pose: u32,
+    pub own: bool,
+    /// The deviation of its blur as drawn.
+    pub blur: f32,
+    pub program: Option<u32>,
+    pub blend: bool,
+    /// The blur of an act is all it is for: without one its primitives are drawn as any others.
+    pub only_blur: bool,
+    /// All it covers, on the page as drawn.
+    pub rect: [f32; 4],
 }
 
 #[derive(Default)]
@@ -83,6 +161,11 @@ pub struct Scene {
     pub images: Vec<String>,
     /// Each node's primitives, its children's after its own.
     pub spans: Vec<std::ops::Range<u32>>,
+    /// Where drawing stops for something else, in order; one inside another comes after it.
+    pub cuts: Vec<Cut>,
+    pub programs: Vec<Arc<Shader>>,
+    /// The layers that move.
+    pub joints: Vec<Joint>,
 }
 
 /// What the name of an emoji's picture starts with in [`Scene::images`]; its glyph follows.
@@ -239,15 +322,65 @@ struct Spot {
     world: Affine,
     opacity: f32,
     clip: u32,
-    /// The deviation of the blur the layer and those around it have.
+    /// The deviation of the blur of a box, which needs no layer.
     blur: f32,
+    pose: u32,
+    role: u32,
+    blend: Blend,
+}
+
+impl Spot {
+    fn new(world: Affine, clip: u32) -> Self {
+        Self { world, opacity: 1.0, clip, blur: 0.0, pose: 0, role: role::NONE, blend: Blend::Normal }
+    }
+
+    /// Where a paint goes that may blend in its own way.
+    fn with(self, paint: &Paint) -> Self {
+        Self { blend: if paint.blend() == Blend::Normal { self.blend } else { paint.blend() }, ..self }
+    }
 }
 
 impl Build<'_> {
+    fn program(&mut self, shader: &Arc<Shader>) -> u32 {
+        let known = self.scene.programs.iter().position(|known| known.source == shader.source);
+        known.unwrap_or_else(|| {
+            self.scene.programs.push(Arc::clone(shader));
+            self.scene.programs.len() - 1
+        }) as u32
+    }
+
+    /// Writes what a program is told: which it is, the size and corners of its layer, the way to
+    /// its unit square and from there to the page, its colors and its numbers.
+    fn told(&mut self, shader: &Arc<Shader>, [w, h]: [f32; 2], radii: [f32; 4], to_unit: Affine, to_page: Affine) -> u32 {
+        let program = self.program(shader);
+        let words = &mut self.scene.words;
+        let head = words.len() as u32;
+        words.extend([program, shader.colors.len() as u32]);
+        words.extend([shader.speed, w, h].map(f32::to_bits));
+        words.extend(radii.map(f32::to_bits));
+        for way in [to_unit, to_page] {
+            words.extend(way.as_coeffs().map(|value| (value as f32).to_bits()));
+        }
+        words.extend((0..crate::shader::COLORS).map(|at| shader.colors.get(at).map_or(0, |color| pack(*color))));
+        words.extend(shader.values.iter().map(|(_, value)| value.to_bits()));
+        head
+    }
+
+    fn cut(&mut self, what: What) {
+        let end = self.scene.prims.len() as u32;
+        match self.scene.cuts.last_mut() {
+            Some(last) if last.prims.end == end - 1 && last.what == what && !matches!(what, What::Layer(_)) => last.prims.end = end,
+            _ => self.scene.cuts.push(Cut { prims: end - 1..end, what }),
+        }
+    }
+
     fn paint(&mut self, paint: &Paint, w: f32, h: f32) -> Option<(u32, u32, f32)> {
         match paint {
-            Paint::Solid(color) if color[3] <= 0.0 => None,
+            Paint::Solid(color) if color[3] == 0.0 => None,
             Paint::Solid(color) => Some((pack(*color), 0, 1.0)),
+            Paint::Blend(_, paint) => self.paint(paint, w, h),
+            // Its place on the page is the layer's, which `fills` has.
+            Paint::Shader(_) => None,
             Paint::Gradient { kind, stops, matrix, opacity } => {
                 let head = self.scene.words.len() as u32;
                 let kind = match kind {
@@ -294,31 +427,56 @@ impl Build<'_> {
             offset: [c[4], c[5]],
             params,
             paint: paint.0,
-            kind,
+            kind: kind | (spot.blend as u32) << 8,
             shape,
             clip: spot.clip,
             opacity: spot.opacity * paint.2,
             paint_kind: paint.1,
-            spare: [0; 2],
+            pose: spot.pose,
+            role: spot.role,
         });
+        if paint.1 == paint::SHADER {
+            self.cut(What::Program(self.scene.words[paint.0 as usize]));
+        } else if spot.blend != Blend::Normal && paint.1 != paint::LAYER {
+            self.cut(What::Blend);
+        }
     }
 
-    fn shape(&mut self, spot: Spot, path: &BezPath, even_odd: bool, paints: &[Paint], w: f32, h: f32) {
+    /// A paint on a layer of a size, whose own space `at` leads to from that of the primitive.
+    fn laid(&mut self, paint: &Paint, spot: Spot, node: &Node, at: Affine) -> Option<(u32, u32, f32)> {
+        let Paint::Shader(shader) = paint.plain() else { return self.paint(paint, node.w, node.h) };
+        let size = Affine::scale_non_uniform(node.w.max(1e-3).into(), node.h.max(1e-3).into());
+        let to_page = spot.world * at.inverse() * size;
+        Some((self.told(shader, [node.w, node.h], node.radii, size.inverse() * at, to_page), paint::SHADER, 1.0))
+    }
+
+    fn shape(&mut self, spot: Spot, path: &BezPath, even_odd: bool, paints: &[Paint], node: &Node) {
         // A hundredth of a pixel at 4× zoom, or finer for a small icon drawn large.
         let size = path.control_box();
         let tolerance = (size.width().max(size.height()) / 4000.0).clamp(1e-4, 0.02);
         let Some((shape, bounds)) = outline(&mut self.scene.words, path, even_odd, tolerance) else { return };
         for paint in paints {
-            if let Some(paint) = self.paint(paint, w, h) {
-                self.push(spot, kind::SHAPE, rect4(bounds), [0.0; 4], [0.0; 2], shape, paint);
+            if let Some(made) = self.laid(paint, spot, node, Affine::IDENTITY) {
+                self.push(spot.with(paint), kind::SHAPE, rect4(bounds), [0.0; 4], [0.0; 2], shape, made);
             }
         }
     }
 
+    /// The shadows of a layer, and those an act gives it in their place.
     fn shadows(&mut self, spot: Spot, node: &Node, inner: bool) {
+        let role = if spot.role == role::NONE { role::NONE } else { role::SHADOW };
+        self.cast(Spot { role, ..spot }, node, &node.effects, inner);
+        for (at, look) in others(spot, node) {
+            if let Some(effects) = &look.shadow {
+                self.cast(Spot { role: role::OTHER_SHADOW | at << 8, ..spot }, node, effects, inner);
+            }
+        }
+    }
+
+    fn cast(&mut self, spot: Spot, node: &Node, effects: &[Effect], inner: bool) {
         // A box casts a shadow when something in it is opaque enough to see.
         let solid = !node.fills.is_empty() && node.geometry.is_none() && node.text.is_none();
-        for effect in &node.effects {
+        for effect in effects {
             let Effect::Shadow { inner: is_inner, color, x, y, blur, spread } = *effect else { continue };
             if is_inner != inner || !solid || color[3] <= 0.0 {
                 continue;
@@ -330,7 +488,7 @@ impl Build<'_> {
             let deviation = (blur / 2.0).max(0.01);
             if inner {
                 // Clipped to the box itself, whose own corners the shader tests.
-                let clip = self.clip(spot.world, [0.0, 0.0, node.w, node.h], node.radii, spot.clip);
+                let clip = self.clip(spot.world, [0.0, 0.0, node.w, node.h], node.radii, spot.clip, spot.pose, true);
                 self.push(Spot { clip, ..spot }, kind::INNER_SHADOW, rect, radii, [deviation, 0.0], 0, paint);
             } else {
                 self.push(spot, kind::SHADOW, rect, radii, [deviation, 0.0], 0, paint);
@@ -339,30 +497,54 @@ impl Build<'_> {
     }
 
     fn fills(&mut self, spot: Spot, node: &Node) {
+        let seen = |paint: &Paint| !matches!(paint.plain(), Paint::Solid(color) if color[3] <= 0.0);
+        match colored(spot, node, |look| look.color()).filter(|_| !node.fills.iter().any(seen)) {
+            Some(color) => self.fill(spot, node, &[color]),
+            None => self.fill(spot, node, &node.fills),
+        }
+        for (at, look) in others(spot, node) {
+            if let Some(fills) = look.fill.as_ref().filter(|_| look.color().is_none()) {
+                let paints: Vec<Paint> = fills.iter().map(|fill| fill.paint(node.w, node.h)).collect();
+                self.fill(Spot { role: role::OTHER_FILL | at << 8, ..spot }, node, &paints);
+            }
+        }
+    }
+
+    fn fill(&mut self, spot: Spot, node: &Node, paints: &[Paint]) {
         if spot.blur > 0.0 {
-            return self.blurred(spot, node);
+            return self.blurred(spot, node, paints);
         }
         if let Some(geometry) = &node.geometry {
             for shape in &geometry.fills {
-                self.shape(spot, &shape.path, shape.even_odd, &node.fills, node.w, node.h);
+                self.shape(spot, &shape.path, shape.even_odd, paints, node);
             }
             return;
         }
         if node.kind == crate::page::Kind::Ellipse && (node.w - node.h).abs() > 0.01 {
             let path = kurbo::Ellipse::from_rect(Rect::new(0.0, 0.0, node.w.into(), node.h.into())).to_path(0.01);
-            self.shape(spot, &path, false, &node.fills, node.w, node.h);
+            self.shape(spot, &path, false, paints, node);
             return;
         }
-        for paint in &node.fills {
-            if let Some(paint) = self.paint(paint, node.w, node.h) {
-                self.push(spot, kind::BOX, [0.0, 0.0, node.w, node.h], node.radii, [0.0; 2], 0, paint);
+        for paint in paints {
+            if let Some(made) = self.laid(paint, spot, node, Affine::IDENTITY) {
+                self.push(spot.with(paint), kind::BOX, [0.0, 0.0, node.w, node.h], node.radii, [0.0; 2], 0, made);
             }
+        }
+    }
+
+    /// What is under a layer, blurred, for what goes over it to let through.
+    fn behind(&mut self, spot: Spot, node: &Node) {
+        let deviation = node.effects.iter().find_map(|effect| if let Effect::Blur { backdrop: true, radius } = effect { Some(radius / 2.0) } else { None });
+        let boxed = node.geometry.is_none() && node.text.is_none();
+        if let Some(deviation) = deviation.filter(|deviation| boxed && *deviation > 0.0) {
+            self.push(Spot { blend: Blend::Normal, ..spot }, kind::BOX, [0.0, 0.0, node.w, node.h], node.radii, [0.0; 2], 0, (0, paint::BEHIND, 1.0));
+            self.cut(What::Behind(deviation));
         }
     }
 
     /// A blurred layer: a box by the shadow formula, exactly; any other shape as the oval that
     /// fills its box, which a blur wide enough to notice makes it look like.
-    fn blurred(&mut self, spot: Spot, node: &Node) {
+    fn blurred(&mut self, spot: Spot, node: &Node, paints: &[Paint]) {
         let round = node.geometry.is_some() || node.kind == crate::page::Kind::Ellipse;
         let side = f64::from(node.w.min(node.h)).max(0.01);
         let (mut world, mut rect, mut radii) = (spot.world, [0.0, 0.0, node.w, node.h], node.radii);
@@ -372,9 +554,9 @@ impl Build<'_> {
             (rect, radii) = ([0.0, 0.0, side as f32, side as f32], [side as f32 / 2.0; 4]);
         }
         let stretch = if round { ((f64::from(node.w) * f64::from(node.h)).sqrt() / side) as f32 } else { 1.0 };
-        for paint in &node.fills {
-            if let Some(paint) = self.paint(paint, rect[2], rect[3]) {
-                self.push(Spot { world, ..spot }, kind::SHADOW, rect, radii, [spot.blur / stretch, 0.0], 0, paint);
+        for paint in paints {
+            if let Some(made) = self.paint(paint, rect[2], rect[3]) {
+                self.push(Spot { world, ..spot.with(paint) }, kind::SHADOW, rect, radii, [spot.blur / stretch, 0.0], 0, made);
             }
         }
     }
@@ -390,8 +572,8 @@ impl Build<'_> {
         let boxed = node.geometry.is_none() && !(node.kind == crate::page::Kind::Ellipse && (node.w - node.h).abs() > 0.01);
         if boxed && even && stroke.dashes.is_empty() {
             for paint in &stroke.paints {
-                if let Some(paint) = self.paint(paint, node.w, node.h) {
-                    self.push(spot, kind::RING, [0.0, 0.0, node.w, node.h], node.radii, [-inside, outside], 0, paint);
+                if let Some(made) = self.laid(paint, spot, node, Affine::IDENTITY) {
+                    self.push(spot.with(paint), kind::RING, [0.0, 0.0, node.w, node.h], node.radii, [-inside, outside], 0, made);
                 }
             }
             return;
@@ -401,16 +583,16 @@ impl Build<'_> {
             let (w, h) = (node.w, node.h);
             let sides = [[0.0, 0.0, w, top], [w - right, top, w, h - bottom], [0.0, h - bottom, w, h], [0.0, top, left, h - bottom]];
             for paint in &stroke.paints {
-                let Some(paint) = self.paint(paint, w, h) else { continue };
+                let Some(made) = self.laid(paint, spot, node, Affine::IDENTITY) else { continue };
                 for side in sides.into_iter().filter(|side| side[2] > side[0] && side[3] > side[1]) {
-                    self.push(spot, kind::BOX, side, [0.0; 4], [0.0; 2], 0, paint);
+                    self.push(spot.with(paint), kind::BOX, side, [0.0; 4], [0.0; 2], 0, made);
                 }
             }
             return;
         }
         if let Some(geometry) = node.geometry.as_ref().filter(|geometry| !geometry.stroked.is_empty()) {
             for shape in &geometry.stroked {
-                self.shape(spot, &shape.path, shape.even_odd, &stroke.paints, node.w, node.h);
+                self.shape(spot, &shape.path, shape.even_odd, &stroke.paints, node);
             }
             return;
         }
@@ -437,11 +619,31 @@ impl Build<'_> {
             style = style.with_dashes(0.0, stroke.dashes.iter().map(|&dash| f64::from(dash)));
         }
         let outlined = kurbo::stroke(line, &style, &kurbo::StrokeOpts::default(), 0.02);
-        self.shape(spot, &outlined, false, &stroke.paints, node.w, node.h);
+        self.shape(spot, &outlined, false, &stroke.paints, node);
     }
 
-    /// A clip along the page's axes only narrows its parent's bounds; any other is tested.
-    fn clip(&mut self, world: Affine, rect: [f32; 4], radii: [f32; 4], parent: u32) -> u32 {
+    /// What clips a layer that takes a pose of its own: the clip around it stays on the other.
+    fn cross(&mut self, clip: u32) -> u32 {
+        let Some(outer) = self.scene.clips.get(clip as usize).copied() else { return clip };
+        let around = Clip {
+            bounds: EVERYWHERE,
+            inverse: [1.0, 0.0, 0.0, 1.0],
+            offset: [0.0; 2],
+            parent: if outer.is_tested() { clip } else { outer.parent },
+            tested: 1 | outer.pose() << 2,
+            rect: outer.bounds,
+            radii: [0.0; 4],
+        };
+        self.scene.clips.push(around);
+        let parent = self.scene.clips.len() as u32 - 1;
+        self.scene.clips.push(Clip { parent, tested: 0, ..around });
+        parent + 1
+    }
+
+    /// A clip along the page's axes only narrows its parent's bounds; any other is tested. `own`
+    /// is the box of the layer the pose is of.
+    #[allow(clippy::too_many_arguments)]
+    fn clip(&mut self, world: Affine, rect: [f32; 4], radii: [f32; 4], parent: u32, pose: u32, own: bool) -> u32 {
         let outer = self.scene.clips.get(parent as usize).copied();
         let bounds = outer.map_or(EVERYWHERE, |outer| outer.bounds);
         let cover = rect4(world.transform_rect_bbox(Rect::new(rect[0].into(), rect[1].into(), rect[2].into(), rect[3].into())));
@@ -452,8 +654,9 @@ impl Build<'_> {
             bounds: [bounds[0].max(cover[0]), bounds[1].max(cover[1]), bounds[2].min(cover[2]), bounds[3].min(cover[3])],
             inverse: [inverse[0], inverse[1], inverse[2], inverse[3]],
             offset: [inverse[4], inverse[5]],
-            parent: outer.map_or(u32::MAX, |outer| if outer.tested == 1 { parent } else { outer.parent }),
-            tested: u32::from(!straight || radii.iter().any(|&radius| radius > 0.0)),
+            parent: outer.map_or(u32::MAX, |outer| if outer.is_tested() { parent } else { outer.parent }),
+            // An act may round the box of its layer.
+            tested: u32::from(!straight || radii.iter().any(|&radius| radius > 0.0) || own && pose != 0) | u32::from(own) << 1 | pose << 2,
             rect,
             radii,
         });
@@ -461,23 +664,25 @@ impl Build<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn glyph(&mut self, spot: Spot, at: Point, size: f64, up: bool, outline: (u32, Rect), paints: &[Paint], box_size: [f32; 2]) {
-        let world = spot.world * Affine::translate(at.to_vec2()) * Affine::scale_non_uniform(size, if up { -size } else { size });
+    fn glyph(&mut self, spot: Spot, at: Point, size: f64, up: bool, outline: (u32, Rect), paints: &[Paint], node: Option<&Node>) {
+        // From the letter's own units to the text's box.
+        let own = Affine::translate(at.to_vec2()) * Affine::scale_non_uniform(size, if up { -size } else { size });
+        let spot = Spot { world: spot.world * own, ..spot };
         for paint in paints {
-            let paint = match paint {
+            let made = match (paint.plain(), node) {
                 // A gradient spans the text's box, so each letter's matrix goes through it.
-                Paint::Gradient { kind, stops, matrix, opacity } => {
-                    let to_box = Affine::scale_non_uniform(1.0 / f64::from(box_size[0].max(1e-3)), 1.0 / f64::from(box_size[1].max(1e-3)));
-                    let own = Affine::translate(at.to_vec2()) * Affine::scale_non_uniform(size, if up { -size } else { size });
+                (Paint::Gradient { kind, stops, matrix, opacity }, Some(node)) => {
+                    let to_box = Affine::scale_non_uniform(1.0 / f64::from(node.w.max(1e-3)), 1.0 / f64::from(node.h.max(1e-3)));
                     let whole = Affine::new(matrix.map(f64::from)) * to_box * own;
                     let matrix = whole.as_coeffs().map(|value| value as f32);
                     self.paint(&Paint::Gradient { kind: *kind, stops: stops.clone(), matrix, opacity: *opacity }, 1.0, 1.0)
                 }
-                Paint::Image { .. } => None,
-                solid @ Paint::Solid(_) => self.paint(solid, box_size[0], box_size[1]),
+                (Paint::Shader(_), Some(node)) => self.laid(paint, spot, node, own),
+                (solid @ Paint::Solid(_), _) => self.paint(solid, 1.0, 1.0),
+                _ => None,
             };
-            if let Some(paint) = paint {
-                self.push(Spot { world, ..spot }, kind::SHAPE, rect4(outline.1), [0.0; 4], [1.0, 0.0], outline.0, paint);
+            if let Some(made) = made {
+                self.push(spot.with(paint), kind::SHAPE, rect4(outline.1), [0.0; 4], [1.0, 0.0], outline.0, made);
             }
         }
     }
@@ -501,7 +706,6 @@ impl Build<'_> {
 
     fn text(&mut self, spot: Spot, node: &Node, text: &Text) {
         let fills_of = |run: usize| text.runs.get(run).and_then(|run| run.fills.as_ref()).unwrap_or(&node.fills);
-        let size = [node.w, node.h];
         if !text.saved.is_empty() {
             for glyph in &text.saved {
                 let outline = match self.glyphs.saved.get(&glyph.blob) {
@@ -515,7 +719,7 @@ impl Build<'_> {
                 };
                 if let Some(outline) = outline {
                     let at = Point::new(glyph.x.into(), glyph.y.into());
-                    self.glyph(spot, at, glyph.size.into(), true, outline, fills_of(glyph.run as usize), size);
+                    self.glyph(spot, at, glyph.size.into(), true, outline, fills_of(glyph.run as usize), Some(node));
                 }
             }
             return;
@@ -540,7 +744,7 @@ impl Build<'_> {
                 };
                 let at = Point::new(line.x + glyph.x, top + line.baseline + glyph.y);
                 if let Some(outline) = outline {
-                    self.glyph(spot, at, 1.0, false, outline, fills_of(laid.runs[glyph.span]), size);
+                    self.glyph(spot, at, 1.0, false, outline, fills_of(laid.runs[glyph.span]), Some(node));
                 } else if glyph.font.is_emoji() {
                     self.emoji(spot, at, &glyph.font, glyph.glyph);
                 }
@@ -550,7 +754,7 @@ impl Build<'_> {
                     let size = f64::from(text.style.size);
                     let y = top + line.baseline + y * size;
                     let rect = rect4(Rect::new(line.x, y, line.x + line.width, y + (size / 14.0).max(1.0)));
-                    if let Some(paint) = node.fills.first().and_then(|paint| self.paint(paint, node.w, node.h)) {
+                    if let Some(paint) = node.fills.first().and_then(|paint| self.laid(paint, spot, node, Affine::IDENTITY)) {
                         self.push(spot, kind::BOX, rect, [0.0; 4], [0.0; 2], 0, paint);
                     }
                 }
@@ -558,45 +762,159 @@ impl Build<'_> {
         }
     }
 
-    fn node(&mut self, page: &Page, at: u32, parent: Spot) {
+    /// Gives a layer that does something a pose, `nth` of those next to it.
+    fn joint(&mut self, page: &Page, at: u32, parent: Spot, blur: f32, nth: usize) -> Option<u32> {
+        let node = &page.nodes[at as usize];
+        let above = node.acts.iter().flat_map(|acts| &acts.0).filter(|act| act.stagger.is_none()).cloned();
+        let mut acts: Vec<Act> = above.collect();
+        let led = page.nodes.get(node.parent as usize).and_then(|parent| parent.acts.as_ref()?.on(On::Enter));
+        if let Some((led, stagger)) = led.and_then(|led| Some((led, led.stagger?))).filter(|_| !acts.iter().any(|act| act.on == On::Enter)) {
+            acts.insert(0, Act { delay: led.delay + stagger * nth as f32, stagger: None, ..led.clone() });
+        }
+        let points = |shader: &Arc<Shader>| shader.uses.pointer;
+        let pointed = node.filter.as_ref().is_some_and(points) || node.fills.iter().any(|paint| matches!(paint.plain(), Paint::Shader(shader) if points(shader)));
+        if acts.is_empty() && !pointed {
+            return None;
+        }
+        self.scene.joints.push(Joint { node: at, parent: parent.pose, acts, world: node.world, size: [node.w, node.h], opacity: node.opacity, blur });
+        Some(self.scene.joints.len() as u32)
+    }
+
+    fn node(&mut self, page: &Page, at: u32, parent: Spot, nth: usize) {
         let node = &page.nodes[at as usize];
         let start = self.scene.prims.len() as u32;
-        if node.visible && node.opacity > 0.0 {
-            let own = node.effects.iter().find_map(|effect| match effect {
-                Effect::Blur { backdrop: false, radius } => Some(radius / 2.0),
-                _ => None,
-            });
-            let blur = parent.blur.hypot(own.unwrap_or(0.0));
-            let spot = Spot { world: node.world, opacity: parent.opacity * node.opacity, clip: parent.clip, blur };
-            self.shadows(spot, node, false);
-            if node.kind == crate::page::Kind::Text {
-                if let Some(text) = &node.text {
-                    self.text(spot, node, text);
-                }
+        self.scene.spans[at as usize] = start..start;
+        if !node.visible {
+            return;
+        }
+        let blur = node.effects.iter().find_map(|effect| if let Effect::Blur { backdrop: false, radius } = effect { Some(radius / 2.0) } else { None }).unwrap_or(0.0);
+        let pose = self.joint(page, at, parent, blur, nth);
+        if pose.is_none() && node.opacity <= 0.0 {
+            return;
+        }
+        let mut spot = Spot { world: node.world, blur: 0.0, blend: Blend::Normal, ..parent };
+        match pose {
+            // The pose has the opacity, which an act may change.
+            Some(pose) => (spot.pose, spot.role, spot.clip) = (pose, role::FILL, self.cross(parent.clip)),
+            None => (spot.role, spot.opacity) = (role::NONE, parent.opacity * node.opacity),
+        }
+        let bare = node.end == at + 1 && node.stroke.is_none() && node.text.is_none() && node.effects.iter().all(|effect| matches!(effect, Effect::Blur { backdrop: false, .. }));
+        let acts = pose.map_or(&[][..], |pose| &self.scene.joints[pose as usize - 1].acts);
+        let blurs = acts.iter().flat_map(|act| &act.steps).any(|(_, look)| look.numbers[number::BLUR].is_some());
+        let formula = bare && !blurs && node.geometry.is_none() && !node.fills.iter().any(|paint| matches!(paint.plain(), Paint::Shader(_) | Paint::Image { .. }));
+        let blends = node.blend != Blend::Normal && !(bare && node.fills.len() == 1 && blur == 0.0);
+        let always = node.filter.is_some() || blends || blur > 0.0 && !formula;
+        if !always && node.blend != Blend::Normal {
+            spot.blend = node.blend;
+        }
+        if !always && !blurs {
+            spot.blur = blur;
+            self.whole(page, at, spot);
+            self.scene.spans[at as usize] = start..self.scene.prims.len() as u32;
+            return;
+        }
+        // What it looks like is drawn apart: over nothing, whole, and clipped only then.
+        let program = node.filter.as_ref().map(|shader| self.program(shader));
+        let paint = node.filter.as_ref().map_or((0, paint::LAYER, 1.0), |shader| {
+            let size = Affine::scale_non_uniform(node.w.max(1e-3).into(), node.h.max(1e-3).into());
+            let to_page = node.world * size;
+            (self.told(shader, [node.w, node.h], node.radii, to_page.inverse(), to_page), paint::LAYER, 1.0)
+        });
+        let shown = Spot { world: Affine::IDENTITY, role: role::NONE, blend: node.blend, opacity: if always { spot.opacity } else { 1.0 }, ..spot };
+        self.push(shown, kind::BOX, [0.0; 4], [0.0; 4], [0.0; 2], 0, paint);
+        let cut = self.scene.cuts.len();
+        self.scene.cuts.push(Cut { prims: start..start, what: What::Blend });
+        let joints = self.scene.joints.len();
+        let clip = if always { u32::MAX } else { spot.clip };
+        self.whole(page, at, Spot { opacity: if always { 1.0 } else { spot.opacity }, clip, ..spot });
+        let end = self.scene.prims.len() as u32;
+        let Some(covers) = self.covers(start + 1..end) else {
+            self.scene.prims.truncate(start as usize);
+            self.scene.cuts.truncate(cut);
+            self.scene.spans[at as usize] = start..start;
+            return;
+        };
+        // What moves in it may go further than it lies.
+        let room = if self.scene.joints.len() > joints { (covers.width().max(covers.height()) * 0.25).max(64.0) } else { 1.0 };
+        let covers = if node.filter.is_some() { covers.union(node.world.transform_rect_bbox(Rect::new(0.0, 0.0, node.w.into(), node.h.into()))) } else { covers };
+        // A filter draws no further than this, and its blur does.
+        let room = room + if node.filter.is_some() { f64::from(blur) * 3.0 } else { 0.0 };
+        let rect = rect4(covers.inflate(room, room));
+        self.scene.prims[start as usize].rect = rect;
+        self.scene.cuts[cut] = Cut { prims: start..end, what: What::Layer(Layer { pose: spot.pose, own: pose.is_some(), blur, program, blend: node.blend != Blend::Normal, only_blur: !always, rect }) };
+        self.scene.spans[at as usize] = start..end;
+    }
+
+    /// All that some primitives cover, on the page as drawn.
+    fn covers(&self, prims: std::ops::Range<u32>) -> Option<Rect> {
+        let one = |prim: &Prim| {
+            let more = match prim.kind & 0xff {
+                kind::SHADOW => prim.params[0] * 3.0,
+                kind::RING => prim.params[1].max(0.0),
+                _ => 0.0,
+            };
+            let ([a, b, c, d], [x, y]) = (prim.matrix, prim.offset);
+            let own = Rect::new(prim.rect[0].into(), prim.rect[1].into(), prim.rect[2].into(), prim.rect[3].into()).inflate(more.into(), more.into());
+            let rect = Affine::new([a, b, c, d, x, y].map(f64::from)).transform_rect_bbox(own);
+            let within = self.scene.clips.get(prim.clip as usize).map_or(EVERYWHERE, |clip| clip.bounds).map(f64::from);
+            rect.intersect(Rect::new(within[0], within[1], within[2], within[3]))
+        };
+        self.scene.prims[prims.start as usize..prims.end as usize].iter().map(one).filter(|rect| rect.width() > 0.0 && rect.height() > 0.0).reduce(|a, b| a.union(b))
+    }
+
+    /// A layer and those inside it.
+    fn whole(&mut self, page: &Page, at: u32, spot: Spot) {
+        let node = &page.nodes[at as usize];
+        let start = self.scene.prims.len() as u32;
+        self.shadows(spot, node, false);
+        self.behind(spot, node);
+        if node.kind == crate::page::Kind::Text {
+            if let Some(text) = &node.text {
+                self.text(spot, node, text);
+            }
+        } else {
+            self.fills(spot, node);
+        }
+        self.shadows(spot, node, true);
+        let mut within = Spot { role: role::NONE, blur: 0.0, blend: Blend::Normal, ..spot };
+        if node.clips && node.end > at + 1 {
+            within.clip = self.clip(node.world, [0.0, 0.0, node.w, node.h], node.radii, spot.clip, spot.pose, spot.role != role::NONE);
+        }
+        let mut nth = 0;
+        for child in page.children(at) {
+            let layer = &page.nodes[child as usize];
+            if layer.mask && layer.visible {
+                // A mask shows its later siblings through its shape: here, its rounded box.
+                self.scene.spans[child as usize] = start..start;
+                within.clip = self.clip(layer.world, [0.0, 0.0, layer.w, layer.h], layer.radii, within.clip, spot.pose, false);
             } else {
-                self.fills(spot, node);
-            }
-            self.shadows(spot, node, true);
-            let mut within = spot;
-            if node.clips && node.end > at + 1 {
-                within.clip = self.clip(node.world, [0.0, 0.0, node.w, node.h], node.radii, spot.clip);
-            }
-            for child in page.children(at) {
-                let layer = &page.nodes[child as usize];
-                if layer.mask && layer.visible {
-                    // A mask shows its later siblings through its shape: here, its rounded box.
-                    self.scene.spans[child as usize] = start..start;
-                    within.clip = self.clip(layer.world, [0.0, 0.0, layer.w, layer.h], layer.radii, within.clip);
-                } else {
-                    self.node(page, child, within);
-                }
-            }
-            if let Some(stroke) = &node.stroke {
-                self.stroke(spot, node, stroke);
+                self.node(page, child, within, nth);
+                nth += usize::from(layer.visible);
             }
         }
-        self.scene.spans[at as usize] = start..self.scene.prims.len() as u32;
+        let ghost = colored(spot, node, |look| look.stroke).filter(|_| node.stroke.is_none()).map(|color| Box::new(Stroke { paints: vec![color], align: Align::Inside, weights: [1.0; 4], dashes: Vec::new(), round_caps: false, round_joins: false }));
+        if let Some(stroke) = node.stroke.as_ref().or(ghost.as_ref()) {
+            self.stroke(Spot { role: if spot.role == role::NONE { role::NONE } else { role::STROKE }, ..spot }, node, stroke);
+        }
     }
+}
+
+/// The color an act gives a layer that has none of its own, not to be seen until then. Below 0,
+/// for it to be drawn all the same.
+fn colored(spot: Spot, node: &Node, color: impl Fn(&crate::acts::Look) -> Option<Rgba>) -> Option<Paint> {
+    let acts = node.acts.iter().filter(|_| spot.role != role::NONE).flat_map(|acts| &acts.0);
+    let [r, g, b, _] = acts.flat_map(|act| &act.steps).find_map(|(_, look)| color(look))?;
+    Some(Paint::Solid([r, g, b, -1.0]))
+}
+
+/// The looks that bring a shadow or a fill of their own, with the place of the act.
+fn others(spot: Spot, node: &Node) -> impl Iterator<Item = (u32, &crate::acts::Look)> {
+    let acts = node.acts.iter().filter(move |_| spot.role != role::NONE).flat_map(|acts| &acts.0);
+    acts.filter_map(|act| {
+        let at = On::ALL.iter().position(|on| *on == act.on)? as u32;
+        let look = act.steps.iter().map(|(_, look)| look).find(|look| look.shadow.is_some() || look.fill.is_some() && look.color().is_none())?;
+        Some((at, look))
+    })
 }
 
 /// Builds the primitives of a page.
@@ -605,7 +923,7 @@ pub fn build(file: &FigFile, page: &Page, glyphs: &mut Glyphs) -> Scene {
     let scene = Scene { spans: vec![0..0; page.nodes.len()], ..Scene::default() };
     let mut build = Build { file: Some(file), scene, glyphs };
     for root in page.children(NONE) {
-        build.node(page, root, Spot { world: Affine::IDENTITY, opacity: 1.0, clip: u32::MAX, blur: 0.0 });
+        build.node(page, root, Spot::new(Affine::IDENTITY, u32::MAX), 0);
     }
     build.scene
 }
@@ -733,11 +1051,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn spot(at: Affine, clip: u32) -> Spot {
-        Spot { world: at, opacity: 1.0, clip, blur: 0.0 }
+        Spot::new(at, clip)
     }
 
     pub fn clip(&mut self, rect: [f32; 4], radius: f32, parent: u32) -> u32 {
-        self.build.clip(Affine::IDENTITY, rect, [radius; 4], parent)
+        self.build.clip(Affine::IDENTITY, rect, [radius; 4], parent, 0, false)
     }
 
     pub fn fill(&mut self, rect: [f32; 4], radius: f32, color: Rgba, clip: u32) {
@@ -815,7 +1133,7 @@ impl<'a> Canvas<'a> {
             });
             if let Some(shape) = shape {
                 let spot = Self::spot(Affine::IDENTITY, clip);
-                self.build.glyph(spot, Point::new(x + glyph.x, baseline + glyph.y), 1.0, false, shape, &[Paint::Solid(color)], [0.0; 2]);
+                self.build.glyph(spot, Point::new(x + glyph.x, baseline + glyph.y), 1.0, false, shape, &[Paint::Solid(color)], None);
             } else if glyph.font.is_emoji() {
                 let spot = Spot { opacity: color[3], ..Self::spot(Affine::IDENTITY, clip) };
                 self.build.emoji(spot, Point::new(x + glyph.x, baseline + glyph.y), &glyph.font, glyph.glyph);

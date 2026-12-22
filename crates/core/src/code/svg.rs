@@ -114,7 +114,7 @@ fn textures(layer: &Layer, to_root: Affine, defs: &mut Vec<String>) -> Vec<Strin
         let definition = match paint {
             Paint::Gradient { kind, stops, matrix, opacity } => gradient(&id, *kind, stops, *matrix, *opacity),
             Paint::Image { hash, opacity, .. } => Some(pattern(&id, hash, layer, to_root, *opacity)),
-            Paint::Solid(_) => None,
+            _ => None,
         };
         if let Some(definition) = definition {
             defs.push(format!("<defs>{definition}</defs>"));

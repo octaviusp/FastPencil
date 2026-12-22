@@ -48,6 +48,8 @@ pub struct Edited {
     pub area: Option<String>,
     /// The texts it made or changed that do not show whole, and why.
     pub troubles: Vec<String>,
+    /// The shaders it brings that are not ours, which only a GPU can tell are right.
+    pub programs: Vec<crate::shader::Shader>,
 }
 
 const VERBS: [&str; 8] = ["set", "new", "use", "mv", "dup", "component", "token", "rm"];
@@ -84,6 +86,8 @@ struct Run<'e, 'f> {
     first_page: Option<String>,
     /// Gradients to turn once their layers have the size this script leaves them.
     slants: Vec<paints::Slant>,
+    /// Programs this script brings, for whoever has a GPU to try them.
+    programs: Vec<crate::shader::Shader>,
     /// Layers this script bound to a token.
     bound: HashSet<u64>,
     /// What every bound layer showed before a token, a mode or a place in one changed.
@@ -139,6 +143,7 @@ pub fn run_with(file: &mut FigFile, script: &str, given: &Given) -> Result<Edite
         area: None,
         first_page: None,
         slants: Vec::new(),
+        programs: Vec::new(),
         bound: HashSet::new(),
         before: None,
         shelf: &given.shelf,
@@ -171,7 +176,7 @@ pub fn run_with(file: &mut FigFile, script: &str, given: &Given) -> Result<Edite
     wrong.end()?;
     run.follow()?;
     run.slant()?;
-    let (mut made, area) = (run.made, run.area.map(guid_string));
+    let (mut made, area, programs) = (run.made, run.area.map(guid_string), run.programs);
     edit.commit()?;
     if ties {
         refuse_knots(&edit, &before)?;
@@ -182,7 +187,7 @@ pub fn run_with(file: &mut FigFile, script: &str, given: &Given) -> Result<Edite
     }
     let mut troubles = edit.troubles();
     troubles.extend(overlooked(&edit, &made)?);
-    Ok(Edited { made, area, troubles })
+    Ok(Edited { made, area, troubles, programs })
 }
 
 /// What else is plainly wrong with the layers a script made or changed, page by page.

@@ -158,7 +158,9 @@ impl Painter {
         let mouse = viewer.mouse;
         if std::mem::take(&mut viewer.panels_stale) || self.panels_upload.is_none() {
             let mut ui = self.panels.begin(mouse);
-            panels::draw(viewer, &mut ui);
+            if viewer.playing.is_none() {
+                panels::draw(viewer, &mut ui);
+            }
             let (scene, hits) = ui.finish();
             viewer.hits = hits;
             let scene = self.panels.end(scene);
@@ -182,17 +184,22 @@ impl Painter {
         viewer.stale = false;
 
         let (width, height) = (viewer.size.0 * viewer.scale, viewer.size.1 * viewer.scale);
-        let Some(encoder) = viewer.gpu.begin(commands, target, ground(viewer)) else { return };
         let camera = viewer.camera();
         let page = Camera { x: camera.x * viewer.scale, y: camera.y * viewer.scale, zoom: camera.zoom * viewer.scale };
-        if let Some(upload) = viewer.doc().and_then(|doc| doc.upload.as_ref()) {
-            viewer.gpu.draw(&encoder, upload, 0..usize::MAX, page, width, height);
-        }
+        let encoder = match viewer.doc().and_then(|doc| Some((doc, doc.upload.as_ref()?))) {
+            Some((doc, upload)) => {
+                // What plays is alone.
+                let span = viewer.stage().map_or(0..usize::MAX, |board| doc.span(board));
+                viewer.gpu.page(commands, target, ground(viewer), upload, &doc.moment(), std::slice::from_ref(&span), page, (width, height))
+            }
+            None => viewer.gpu.begin(commands, target, ground(viewer)),
+        };
+        let Some(encoder) = encoder else { return };
         let points = Camera { x: 0.0, y: 0.0, zoom: viewer.scale };
         // On the start screen the marks are about its cards, which the panels draw.
         let home = viewer.active.is_none();
         for upload in if home { [&self.panels_upload, &self.marks_upload] } else { [&self.marks_upload, &self.panels_upload] }.into_iter().flatten() {
-            viewer.gpu.draw(&encoder, upload, 0..usize::MAX, points, width, height);
+            viewer.gpu.draw(&encoder, upload, points, width, height);
         }
         encoder.endEncoding();
     }
@@ -201,6 +208,9 @@ impl Painter {
 /// Names over the boards, a line around what is hovered and picked, and what can be done with it.
 fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
     let Some(doc) = viewer.doc() else { return at_home(viewer, ui) };
+    if viewer.playing.is_some() {
+        return over::playing(viewer, ui);
+    }
     let camera = viewer.camera();
     let to_screen = Affine::translate((camera.x, camera.y)) * Affine::scale(camera.zoom);
     let view = viewer.view();
@@ -253,7 +263,8 @@ fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
             [node] => page.nodes[node as usize].name.clone(),
             _ => format!("{} selected", doc.selection.len()),
         };
-        actions(ui, &name, &size, viewer.to_screen(rect), view, viewer.picked_glows());
+        let alive = doc.selection.iter().any(|&node| doc.is_alive(page.ancestry(node)[0]));
+        actions(ui, &name, &size, viewer.to_screen(rect), view, viewer.picked_glows(), alive);
     }
     if doc.whole().is_some_and(|whole| !viewer.to_screen(whole).overlaps(view)) {
         let text = "Nothing here. Show everything";
@@ -652,11 +663,14 @@ fn tenth(value: f64) -> f64 {
 }
 
 /// The card by what is picked: its name and size, and the ways to take it elsewhere.
-fn actions(ui: &mut Ui<Action>, name: &str, size: &str, by: Rect, view: Rect, glows: bool) {
+fn actions(ui: &mut Ui<Action>, name: &str, size: &str, by: Rect, view: Rect, glows: bool, alive: bool) {
     let highlight = if glows { "Highlighted" } else { "Highlight" };
-    let buttons = [(Icon::Spark, highlight, Action::Highlight), (Icon::Image, "Copy PNG", Action::CopyImage), (Icon::Code, "Code", Action::CopyCode), (Icon::Copy, "Reference", Action::CopyReference), (Icon::Export, "Export", Action::Export)];
+    let mut buttons = vec![(Icon::Spark, highlight, Action::Highlight), (Icon::Image, "Copy PNG", Action::CopyImage), (Icon::Code, "Code", Action::CopyCode), (Icon::Copy, "Reference", Action::CopyReference), (Icon::Export, "Export", Action::Export)];
+    if alive {
+        buttons.insert(0, (Icon::Play, "Play", Action::Play));
+    }
     let (name_wide, size_wide) = (ui.width(name, 12.5, true).min(180.0), ui.width(size, 12.0, false));
-    let widths = buttons.each_ref().map(|(_, text, _)| ui.width(text, 12.5, false) + 40.0);
+    let widths = buttons.iter().map(|(_, text, _)| ui.width(text, 12.5, false) + 40.0).collect::<Vec<_>>();
     let total = 14.0 + name_wide + 8.0 + size_wide + 12.0 + widths.iter().sum::<f32>() + 4.0;
     // Under the layer, or as near as the window lets it and clear of the strip below.
     let left = (by.center().x as f32 - total / 2.0).clamp(12.0, (view.x1 as f32 - total - 12.0).max(12.0));

@@ -1,6 +1,7 @@
 //! Design to code. A component and everything it uses is read into owned trees, its instance
 //! overrides become props, and each component is then written on its own thread.
 
+mod cascade;
 mod element;
 mod html;
 mod layout;
@@ -9,6 +10,7 @@ mod props;
 mod react;
 mod style;
 mod svg;
+mod tailwind;
 mod tree;
 mod variants;
 
@@ -25,7 +27,10 @@ pub use names::pascal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
+    /// Components with a CSS module each.
     React,
+    /// The same components with Tailwind utilities.
+    Tailwind,
     Html,
 }
 
@@ -314,7 +319,12 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
     units.resolve();
 
     let variables = page::variables(file);
-    let sheet = style::Sheet::new(&variables);
+    let theme = match language {
+        Language::Tailwind => tokens::Theme::new(&variables),
+        _ => tokens::Theme::default(),
+    };
+    let names = if language == Language::Tailwind { theme.names.clone() } else { tokens::css_names(&variables) };
+    let sheet = style::Sheet::new(&variables, &names);
     let headings = headings(&sources.outline);
     // What the uses of a component change inside it needs hooks there, before any is written.
     let restyled = parallel(units.list.len(), |at| element::Lowering::new(&units, at, &sheet, &headings).restyled());
@@ -335,17 +345,19 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
         }
     }
 
+    let looks = if language == Language::Tailwind { cascade::looks(&rendered, &theme) } else { Vec::new() };
     let written = parallel(rendered.len(), |at| {
         let name = &rendered[at].name;
         match language {
             Language::React => {
                 let css = variants::stylesheet(&rendered[at].rules, &str::to_owned);
-                let mut files = vec![text_file(format!("{name}.tsx"), react::module(&rendered, at))];
+                let mut files = vec![text_file(format!("{name}.tsx"), react::module(&rendered, at, None))];
                 if !css.is_empty() {
                     files.push(text_file(format!("{name}.module.css"), css));
                 }
                 files
             }
+            Language::Tailwind => vec![text_file(format!("{name}.tsx"), react::module(&rendered, at, Some(&looks[at])))],
             Language::Html => {
                 let (html, css) = html::page(&rendered, at);
                 vec![text_file(format!("{name}.html"), html), text_file(format!("{name}.css"), css)]
@@ -353,9 +365,13 @@ pub fn generate(file: &FigFile, catalog: &[Component], targets: &[RecordId], lan
         }
     });
     let mut files: Vec<File> = written.into_iter().flatten().collect();
-    let tokens = tokens::css(&variables);
-    let gap = if tokens.is_empty() { "" } else { "\n" };
-    files.push(text_file("tokens.css".into(), format!("/* Import once, before any component. */\n{tokens}{gap}{RESET}")));
+    if language == Language::Tailwind {
+        files.push(text_file("theme.css".into(), format!("/* The style sheet of the app: import it once. Tailwind compiles it with the classes it finds. */\n{}", theme.css(&variables))));
+    } else {
+        let tokens = tokens::css(&variables);
+        let gap = if tokens.is_empty() { "" } else { "\n" };
+        files.push(text_file("tokens.css".into(), format!("/* Import once, before any component. */\n{tokens}{gap}{RESET}")));
+    }
     if language == Language::React {
         let declarations = "declare module '*.module.css' {\n  const classes: Record<string, string>\n  export default classes\n}\n";
         files.push(text_file("css.d.ts".into(), declarations.into()));

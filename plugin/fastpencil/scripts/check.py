@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HELP = ROOT.parent.parent / "crates/cli/src/help.txt"
+MOMENT = ("--at", "--hover", "--press", "--film")
 THIRD_PARTY = re.compile(r"^(better-.*|interface-review)$")
 
 
@@ -44,6 +45,7 @@ def grammar(text):
     types = set(re.search(r"new <([\w|]+)>", ops_block).group(1).split("|")) | set(re.findall(r"^  new (image)\b", ops_block, re.M))
     for name in re.search(r"--highlight\s+with ([\w, ]+):", text).group(1).replace(" and ", ", ").split(", "):
         commands[name]["flags"].add("--highlight")
+    commands["edit"]["flags"] |= set(MOMENT)  # said of shot, "these go with edit -o too"
     keys, values = set(), {}
     for word in re.split(r"\n +w h  ", ops_block.split("keys:", 1)[1])[0].split():
         name, _, choices = word.partition("=")
@@ -141,7 +143,7 @@ def check_command(args, stdin, g):
     if name == "ws" and args and f"ws {args[0]}" in g["commands"]:
         name = f"ws {args.pop(0)}"
     spec = g["commands"][name]
-    valued = {"-d", "--type", "--to", "-o", "--scale", "--in", "--from", "--bg", "--as"}
+    valued = {"-d", "--type", "--to", "-o", "--scale", "--in", "--from", "--bg", "--as", *MOMENT}
     positional, seen = [], {}
     while args:
         arg = args.pop(0)
@@ -157,12 +159,14 @@ def check_command(args, stdin, g):
         else:
             positional.append(arg)
     usage = spec["usage"]
-    if "--to" in seen and seen["--to"] not in ("react", "html", "png"):
-        yield f"--to must be react, html or png, got {seen['--to']!r}"
+    if "--to" in seen and seen["--to"] not in ("react", "tailwind", "html", "png"):
+        yield f"--to must be react, tailwind, html or png, got {seen['--to']!r}"
     if "--bg" in seen and not re.fullmatch(r"#?(?:[0-9A-Fa-f]{3}){1,2}", seen["--bg"] or ""):
         yield f"--bg takes a color as '#FFFFFF', got {seen['--bg']!r}"
     if "--bg" in seen and "-o" not in seen:
         yield "--bg needs a picture: -o <file.png>"
+    if name == "edit" and "-o" not in seen and any(flag in seen for flag in MOMENT):
+        yield "--at, --hover, --press and --film need a picture: -o <file.png>"
     if name == "shot" and "-o" not in seen:
         yield "shot needs -o <file.png>"
     if name == "edit":

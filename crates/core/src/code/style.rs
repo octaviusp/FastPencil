@@ -8,7 +8,7 @@ use super::layout::{Cross, Flow};
 use super::tree::Layer;
 use crate::ascii::hex;
 use crate::page::{Align, Effect, Fit, GradientKind, Kind, Paint, Place, Rgba, Sizing, TextAlign, TextStyle};
-use crate::tokens::{css_names, number, sorted};
+use crate::tokens::{number, sorted};
 
 /// Declarations in the order they are written.
 pub type Css = Vec<(&'static str, String)>;
@@ -24,8 +24,8 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(variables: &Variables) -> Self {
-        let ids = css_names(variables);
+    /// `ids` gives the custom property of each variable id.
+    pub fn new(variables: &Variables, ids: &HashMap<String, String>) -> Self {
         let mut names = HashMap::new();
         for variable in sorted(variables).iter().flat_map(|(_, own)| own) {
             if let Some(css) = ids.get(&variable.id) {
@@ -68,6 +68,8 @@ fn angle(matrix: [f32; 6], w: f32, h: f32) -> String {
 
 fn background_layer(paint: &Paint, layer: &Layer) -> Option<String> {
     match paint {
+        Paint::Blend(_, paint) => background_layer(paint, layer),
+        Paint::Shader(_) => None,
         Paint::Solid(color) => {
             let color = hex(*color);
             Some(format!("linear-gradient({color}, {color})"))
@@ -245,7 +247,7 @@ pub fn text(sheet: &Sheet, layer: &Layer, css: &mut Css) {
     if let Some(color) = layer.fills.iter().rev().find_map(|paint| match paint {
         Paint::Solid(color) => Some(sheet.color(layer, "fill", *color)),
         Paint::Gradient { stops, .. } => stops.first().map(|stop| hex(stop.1)),
-        Paint::Image { .. } => None,
+        _ => None,
     }) {
         css.push(("color", color));
     }
