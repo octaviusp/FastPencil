@@ -115,7 +115,7 @@ footer p { font-size: 15px; }
 }
 
 /* On a narrow page the pencil draws above the words, not behind them */
-@media (max-width: 900px) {
+@media (max-width: 1060px) {
   nav { gap: 20px; padding-block: 18px; }
   .jump { display: none; }
   .hero { min-height: 0; }
