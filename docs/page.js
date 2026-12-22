@@ -765,11 +765,23 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   })
 }
 
-// The film plays when it is seen, with no sound until it is asked for.
+// The film plays when it is seen, with no sound until it is asked for. To start one stops a browser for a tenth of
+// a second, so it waits until the page is still.
 const film = document.querySelector('video')
 if (!calm.matches) {
+  let rest = 0
+  const settle = () => {
+    clearTimeout(rest)
+    rest = setTimeout(() => {
+      removeEventListener('scroll', settle)
+      film.play().catch(() => {})
+    }, 180)
+  }
   new IntersectionObserver(([{ isIntersecting }]) => {
-    if (isIntersecting) film.play().catch(() => {})
-    else film.pause()
+    clearTimeout(rest)
+    removeEventListener('scroll', settle)
+    if (!isIntersecting) return film.pause()
+    addEventListener('scroll', settle, { passive: true })
+    settle()
   }, { threshold: 0.35 }).observe(film)
 }
