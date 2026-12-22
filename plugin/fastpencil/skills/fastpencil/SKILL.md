@@ -66,7 +66,8 @@ use "Button" in "Home" "Label"="New order"
 END
 ```
 
-- All ops apply or none does: after an error, send the whole script again. Quote the heredoc.
+- All ops apply or none does. An error lists **every** op to fix, with what to write instead: fix them all, send the whole script again. Quote the heredoc.
+- What the reply adds after the layers (cut text, faint text, one screen over another) is wrong on the page: fix it now. `fastpencil lint` looks at the whole file.
 - `@1` is the first layer or page made by `new`, `use` or `dup` in that call. Names work at once and are safer; in later calls use the ids printed.
 - A node is an id (`12:34`), a name or a path (`Home/Title`). Inside a copy go through it: `12:34/Label`.
 - Lay out with `layout gap padding align justify` and `w`/`h` as `hug` or `fill`. Only a page's own frames take `x` and `y`: keep them apart. `h=fill` in a parent with `h=hug` has no room: give one a size.
@@ -149,4 +150,4 @@ Name the screens too: what their copies vary becomes props. Map the code to the 
 
 **Specialists**, when the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
 
-**Close out:** open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.
+**Close out:** `lint`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.

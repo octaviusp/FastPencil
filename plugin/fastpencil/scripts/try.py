@@ -17,12 +17,16 @@ WALKS = [ROOT / f"skills/{name}/SKILL.md" for name in ("fastpencil", "component-
 BLOCK = re.compile(r"```(?:bash|sh)\n(.*?)```", re.S)
 
 
+def apart(folder: str) -> dict:
+    """What is made here is told to nobody: a viewer that is open would show it in a tab."""
+    return {**os.environ, "XDG_CONFIG_HOME": f"{folder}/.config"}
+
+
 def run(cli: str, script: str, folder: str) -> subprocess.CompletedProcess:
     script = script.replace("/tmp/", f"{folder}/")
     # `open` would put a window in front of whoever is at this Mac: only its file is looked at.
     script = f'set -e\nfastpencil() {{ if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
-    own = {**os.environ, "XDG_CONFIG_HOME": f"{folder}/.config"}
-    return subprocess.run(["bash", "-c", script], cwd=folder, env=own, capture_output=True, text=True, timeout=60)
+    return subprocess.run(["bash", "-c", script], cwd=folder, env=apart(folder), capture_output=True, text=True, timeout=60)
 
 
 def main() -> int:
@@ -55,7 +59,7 @@ def main() -> int:
             if not named:
                 continue
             with tempfile.TemporaryDirectory() as folder:
-                subprocess.run([cli, "new", f"{folder}/{Path(named[1]).name}"], check=True, capture_output=True)
+                subprocess.run([cli, "new", f"{folder}/{Path(named[1]).name}"], check=True, capture_output=True, env=apart(folder))
                 told(skill, re.sub(r"\bfastpencil new .*", "", block), folder)
     print(f"{ran} scripts, {failed} failed")
     return 1 if failed or not ran else 0

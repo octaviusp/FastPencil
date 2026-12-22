@@ -110,7 +110,7 @@ fn a_layer_in_a_copy_has_an_address_of_its_own() {
     // Both buttons in a row answer to the name, and the error tells them apart.
     let error = run(&mut file, &format!("set {first}/Button/Label text=x")).unwrap_err().to_string();
     let lines: std::collections::BTreeSet<&str> = error.lines().skip(1).collect();
-    assert_eq!(lines.len(), 2, "{error}");
+    assert!(lines.len() == 3 && error.ends_with(&format!("set {first}/Button/Label text=x")), "{error}");
 }
 
 #[test]
@@ -197,4 +197,42 @@ fn many_layers_by_the_name_of_their_parent_are_written_once() {
     run(&mut file, &format!("new frame Grid in \"Page 1\"; {}", ops.join("; "))).unwrap();
     assert_eq!(pages(&file)[0].nodes.iter().filter(|node| node.name == "Cell").count(), 300);
     assert_eq!(super::super::ops::WRITES.get(), 0);
+}
+
+#[test]
+fn one_reply_tells_all_there_is_to_fix() {
+    let refused = |script: &str| {
+        let mut file = sample();
+        run(&mut file, script).unwrap_err().to_string()
+    };
+    let told = refused("set Card gpa=4\nset Card fill=#FFFFFF\nnew frame Box in Card color=#FFFFFF\nnew text In in Box text=Hi\nset @1 gap=2\nset Title fontSize=big\nset Titel text=x");
+    let first: Vec<&str> = told.lines().filter(|line| line.starts_with("op ")).collect();
+    assert_eq!(first.len(), 4, "{told}");
+    assert!(first[0].starts_with("op 1: no key \"gpa\"") && first[1].starts_with("op 3: no key \"color\": it is fill here"), "{told}");
+    assert!(first[2].starts_with("op 6: fontSize=big is not a number") && first[3].starts_with("op 7: no layer \"Titel\"; did you mean \"Title\""), "{told}");
+    // What needs the box that was not made is not at fault.
+    assert!(told.contains("    set Card gpa=4\n") && told.ends_with("2 more ops need what these make, and were not tried"), "{told}");
+    // Neither is a color that follows a token, or a copy of a component, that never came to be.
+    let told = refused("token brand blue; new frame A in Card fill=$brand; component Cardd; set Title text=ok");
+    assert!(told.starts_with("op 1: ") && told.contains("op 3: ") && !told.contains("op 2: "), "{told}");
+    let told = refused(&"set Card gpa=1;".repeat(40));
+    assert_eq!(told.matches("no key").count(), 8);
+}
+
+#[test]
+fn an_op_that_would_do_nothing_is_refused() {
+    let mut file = sample();
+    for (script, says) in [
+        ("set Card", "set Card to what?"),
+        ("set Card gap=4 gap=8", "gap is given twice"),
+        ("set Card gap: 8", "gap=8"),
+        ("set Card gap = 8", "gap=8"),
+        ("set Card w=100%", "w=fill"),
+        ("set Card layout=horizontal", "it is row here"),
+        ("add frame X in Card", "write new <frame"),
+        ("undo", "there is no undo"),
+    ] {
+        let error = run(&mut file, script).unwrap_err().to_string();
+        assert!(error.contains(says), "{script}: {error}");
+    }
 }

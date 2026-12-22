@@ -146,6 +146,10 @@ pub struct Viewer {
     heard: bool,
     /// Files whose tab the person closed: agents do not open those again.
     closed: Vec<PathBuf>,
+    /// Files whose tab an agent's work opened, and not the person.
+    guests: Vec<PathBuf>,
+    /// Folders for what is thrown away. What agents do in them is shown only when it is opened.
+    pub scratch: Vec<PathBuf>,
     press: Option<Press>,
     glide: Option<(Camera, Camera, Instant, Duration)>,
     /// The view went close to what is being drawn, and goes back when that is over.
@@ -204,6 +208,8 @@ impl Viewer {
             hand: Instant::now(),
             heard: false,
             closed: Vec::new(),
+            guests: Vec::new(),
+            scratch: Vec::new(),
             press: None,
             glide: None,
             close_up: false,
@@ -403,10 +409,17 @@ impl Viewer {
                 Err(error) => self.say(format!("Could not add it: {error}")),
             };
         }
+        // It is theirs from here on.
+        self.guests.retain(|guest| *guest != path);
         if let Some(at) = self.docs.iter().position(|doc| doc.path == path) {
             return self.show_tab(at);
         }
         self.closed.retain(|closed| *closed != path);
+        if !path.exists() {
+            self.crew.retain(|agent| agent.file != path);
+            self.refresh();
+            return self.say(format!("{} is not on the disk any more", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
         match Doc::open(&path, &self.gpu) {
             Ok(doc) => {
                 self.docs.push(doc);
@@ -431,7 +444,25 @@ impl Viewer {
         self.hover = None;
         self.turn_to_work(at);
         self.first_view();
+        self.sweep();
         self.refresh();
+    }
+
+    /// Closes the tabs that agents opened for files that are gone, but for the one in view, and
+    /// lets go of the agents of files that are neither open nor there.
+    fn sweep(&mut self) {
+        let leaves = |viewer: &Self, at: usize| viewer.active != Some(at) && viewer.docs[at].gone && viewer.guests.contains(&viewer.docs[at].path);
+        while let Some(at) = (0..self.docs.len()).find(|&at| leaves(self, at)) {
+            self.close(at);
+            self.closed.pop();
+            self.refresh();
+        }
+        let (docs, before) = (&self.docs, self.crew.len());
+        self.guests.retain(|guest| docs.iter().any(|doc| doc.path == *guest));
+        self.crew.retain(|agent| docs.iter().any(|doc| doc.path == agent.file) || agent.file.exists());
+        if self.crew.len() != before {
+            self.refresh();
+        }
     }
 
     fn first_view(&mut self) {
@@ -701,6 +732,8 @@ impl Viewer {
         let mut events = self.tail.as_mut().map(Tail::news).unwrap_or_default();
         // What was told before the window opened counts for who is where, while it is recent.
         events.retain(|event| event.age() < crew::STAY);
+        // Nobody asked to see what is made to be thrown away.
+        events.retain(|event| self.docs.iter().any(|doc| doc.path == event.file) || !self.scratch.iter().any(|folder| event.file.starts_with(folder)));
         // What a look found is no reason for another.
         if let Some(projects) = self.reader.as_mut().and_then(Reader::projects) {
             (self.projects, self.looked) = (projects, true);
@@ -769,6 +802,7 @@ impl Viewer {
         }
         // A page that was empty until now has had no view.
         self.first_view();
+        self.sweep();
     }
 
     /// Shows a new version of a file, if there is one, and what was told about it.
@@ -861,12 +895,16 @@ impl Viewer {
         if self.docs.iter().any(|doc| doc.path == path) || self.closed.iter().any(|closed| closed == path) {
             return;
         }
+        if !path.exists() {
+            return;
+        }
         if self.docs.len() >= 12 {
             // Said once: it can be opened like any other.
             self.closed.push(path.to_path_buf());
             return self.say(format!("An agent works on {} too: close a tab, then ⌘K finds it", path.file_name().unwrap_or_default().to_string_lossy()));
         }
         let Ok(doc) = Doc::open(path, &self.gpu) else { return };
+        self.guests.push(path.to_path_buf());
         self.docs.push(doc);
         self.recall(self.docs.len() - 1);
         if self.active.is_none() && self.palette.is_none() {

@@ -70,7 +70,7 @@ fn write_files(dir: &Path, generated: &Generated) -> Result<(), String> {
     for file in &generated.files {
         let path = dir.join(&file.path);
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, &file.contents));
-        written.map_err(|error| format!("{}: {error}", path.display()))?;
+        written.map_err(|error| format!("{}: {}", path.display(), fastpencil_core::said(&error)))?;
     }
     Ok(())
 }
@@ -121,7 +121,7 @@ fn file_name(name: &str, taken: &mut Vec<String>) -> String {
 /// Renders each layer to its own PNG: one renderer a file, all at once.
 fn images(args: &Args, paths: &[PathBuf], listed: &[Wanted], out: &mut String) -> Result<(), String> {
     let dir = args.out.as_ref().ok_or("--to png needs a folder to write in: -o <dir>")?;
-    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {}", dir.display(), fastpencil_core::said(&error)))?;
     let app = app()?;
     let mut taken = Vec::new();
     let mut running = Vec::new();
@@ -206,6 +206,7 @@ fn app() -> Result<PathBuf, String> {
 pub fn shot(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), String> {
     let query = args.rest.first().ok_or("shot what? `fastpencil shot <node or page> -o <file.png>`")?;
     let target = args.out.as_ref().ok_or("shot needs somewhere to write: -o <file.png>")?;
+    ready(target)?;
     let (path, id) = match see::one(paths, query) {
         Ok((path, found)) => (path, found.page.address(found.node)),
         // No layer answers to it: a page may, and is drawn whole.
@@ -238,6 +239,18 @@ fn finished(done: &Output) -> Result<(), String> {
     let told = String::from_utf8_lossy(&done.stderr);
     let told = told.trim();
     Err(if told.is_empty() { format!("the app stopped before it drew ({})", done.status) } else { told.strip_prefix("fastpencil: ").unwrap_or(told).to_owned() })
+}
+
+/// Makes sure a picture can be written where it was asked for, before anything else is done.
+fn ready(to: &Path) -> Result<(), String> {
+    if !to.extension().is_some_and(|end| end.eq_ignore_ascii_case("png")) {
+        return Err(format!("pictures are PNG: write -o {}", to.with_extension("png").display()));
+    }
+    if to.is_dir() {
+        return Err(format!("{} is a folder: name a file, as -o {}", to.display(), to.join("page.png").display()));
+    }
+    let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder).map_err(|error| format!("{}: {}", folder.display(), fastpencil_core::said(&error)))
 }
 
 fn render(path: &Path, id: &str, scale: f32, bg: Option<&str>, to: &Path) -> Result<(), String> {
@@ -314,7 +327,7 @@ fn report(changed: &[(&Path, Vec<Made>)], json: bool, out: &mut String) {
 fn lock_folders(paths: &[PathBuf]) -> Result<Vec<Lock>, String> {
     let mut folders = std::collections::BTreeSet::new();
     for path in paths {
-        let whole = path.canonicalize().map_err(|error| format!("{}: {error}", path.display()))?;
+        let whole = path.canonicalize().map_err(|error| format!("{}: {}", path.display(), fastpencil_core::said(&error)))?;
         folders.insert(whole.parent().unwrap_or(&whole).to_owned());
     }
     folders.iter().map(|folder| lock_folder(folder).map_err(|error| error.to_string())).collect()
@@ -331,6 +344,7 @@ pub fn edit(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
     if several && args.out.is_some() {
         return Err("-o draws one file: leave it out, or name the file with -f".into());
     }
+    args.out.as_deref().map_or(Ok(()), ready)?;
     // Held from the read to the write, so agents that edit one file at once take turns.
     let turns = lock_folders(paths)?;
     let change = |path: &PathBuf| {
@@ -348,8 +362,10 @@ pub fn edit(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
         }
     }
     if !failed.is_empty() {
-        let nothing = if several { format!("no file was changed; {} of {} cannot take this:\n  ", failed.len(), paths.len()) } else { String::new() };
-        return Err(format!("{nothing}{}", failed.join("\n  ")));
+        if several {
+            return Err(format!("no file was changed; {} of {} cannot take this:\n  {}", failed.len(), paths.len(), failed.join("\n  ")));
+        }
+        return Err(format!("{}\nnothing was changed: fix it and send the whole script again", failed[0]));
     }
     let (mut files, edited): (Vec<(&Path, FigFile)>, Vec<Edited>) = ready.into_iter().map(|(path, (file, edited))| ((path.as_path(), file), edited)).unzip();
     FigFile::save_all(&mut files).map_err(|error| if several { format!("no file was changed: {error}") } else { error.to_string() })?;

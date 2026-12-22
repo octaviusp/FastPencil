@@ -28,6 +28,7 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/core/src/edit.rs`, `edit/` | The edit language, auto layout, instances that follow components. `edit/ops/`: a file for each kind of op. `edit/ops/follow.rs`: saved values that follow a token |
 | `crates/core/src/page.rs`, `scene.rs` | A page resolved, then as GPU primitives |
 | `crates/core/src/workspace.rs` | Named folders of designs, for the CLI and the app |
+| `crates/core/src/lint.rs`, `edit/ops/meant.rs` | What shows wrong in a design, and the words of other tools that errors translate |
 | `crates/core/src/live.rs` | Tells the viewer who works where |
 | `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates |
 | `crates/cli` | Arguments, teams, output. `src/help.txt` is the contract |
@@ -56,6 +57,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 - The page is the file's last version the moment it is read; only its showing is paced (`crew::plan`, at most 8 s an
   edit). What is left when the next edit comes is hurried, so the window never falls behind.
 - The CLI links only libSystem and libiconv. `coretext.rs` loads CoreText at its first call.
+- A script that fails leaves the file byte for byte as it was, and its error names each op at fault and what to write instead.
+- Work in a temporary folder is shown in the app only when a person opens it.
 - `live.rs` writes who works where to one small file on this Mac, and the app reads it. It is news, not data: a
   design is whole without it.
 - No AI, network access or telemetry in the app or the CLI.

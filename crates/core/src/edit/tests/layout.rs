@@ -143,12 +143,12 @@ fn a_text_that_does_not_show_whole_is_told() {
     let mut file = open_fixture("circle-text");
     let page = page_id(&file);
     let mut told = |script: &str| run_in(&mut file, &script.replace("PAGE", &page), None).unwrap().troubles;
-    let cut = told("new frame Box in PAGE w=60 h=40; new text Long in Box text=\"A long title\" fontSize=20");
+    let cut = told("new frame Box in PAGE x=9000 w=60 h=40; new text Long in Box text=\"A long title\" fontSize=20");
     assert!(cut.len() == 1 && cut[0].contains("\"Long\"") && cut[0].contains("cut by \"Box\""), "{cut:?}");
-    let broken = told("new text Word in PAGE text=\"An internationalization\" fontSize=20 w=80");
+    let broken = told("new text Word in PAGE x=9500 text=\"An internationalization\" fontSize=20 w=80");
     assert!(broken.len() == 1 && broken[0].contains("\"internationalization\""), "{broken:?}");
     // Nothing to say of what fits, was made to fit in the same script, or only changed its looks.
-    for script in ["set Long text=Ok", "set Long text=\"A long title\"; set Box w=400", "set Box w=60; set Long fill=#f00", "set Word w=400", "set Long text=\"A long title\"; set Box clip=false", "new text Zh in PAGE text=\"設計工具設計工具設計工具\" w=60", "set Long visible=false text=\"Longer than the box\"; set Box clip=true"] {
+    for script in ["set Long text=Ok", "set Long text=\"A long title\"; set Box w=400", "set Box w=60; set Long fill=#f00", "set Word w=400", "set Long text=\"A long title\"; set Box clip=false", "new text Zh in PAGE x=9900 text=\"設計工具設計工具設計工具\" w=60", "set Long visible=false text=\"Longer than the box\"; set Box clip=true"] {
         assert_eq!(told(script), Vec::<String>::new(), "{script}");
     }
 }

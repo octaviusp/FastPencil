@@ -685,3 +685,68 @@ fn corners_of(viewer: &Viewer, node: u32) -> [f32; 4] {
     let rect = viewer.to_screen(bounds(&viewer.doc().unwrap().page, node));
     [rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32]
 }
+
+#[test]
+fn what_an_agent_throws_away_leaves_no_tab_and_no_error() {
+    let (own, passing) = (design("own"), design("passing"));
+    let live = own.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = open(&own);
+    viewer.tail = Some(Tail::new(live.clone()));
+    tell(&live, State::Designing, &passing, None, &[]);
+    viewer.follow();
+    assert_eq!((viewer.docs.len(), viewer.active), (2, Some(0)));
+    // Gone behind the one in view, it goes with its agent and without a word.
+    std::fs::remove_file(&passing).unwrap();
+    viewer.follow();
+    assert_eq!((viewer.docs.len(), viewer.crew.len(), viewer.active), (1, 0, Some(0)));
+    assert!(viewer.toast.is_none());
+    // Told of after it is gone, it does not come back.
+    tell(&live, State::Designing, &passing, None, &[]);
+    viewer.follow();
+    assert_eq!((viewer.docs.len(), viewer.crew.len()), (1, 0));
+
+    // The one in view stays until the person looks elsewhere.
+    let passing = design("passing");
+    tell(&live, State::Designing, &passing, None, &[]);
+    viewer.follow();
+    viewer.act(Action::Tab(1));
+    std::fs::remove_file(&passing).unwrap();
+    viewer.follow();
+    assert!(viewer.docs.len() == 2 && viewer.doc().unwrap().gone);
+    viewer.act(Action::Tab(0));
+    assert_eq!((viewer.docs.len(), viewer.active), (1, Some(0)));
+
+    // One the person opened stays, with its last version.
+    let passing = design("passing");
+    viewer.open(&passing);
+    viewer.act(Action::Tab(0));
+    std::fs::remove_file(&passing).unwrap();
+    viewer.follow();
+    assert!(viewer.docs.len() == 2 && viewer.docs[1].gone);
+    viewer.open(&passing.with_file_name("never.fig"));
+    assert!(viewer.toast.as_ref().unwrap().0.contains("never.fig is not on the disk"));
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(own).unwrap();
+}
+
+#[test]
+fn work_in_a_folder_for_what_is_thrown_away_is_shown_only_when_opened() {
+    let path = design("scratch");
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = Viewer::new(Gpu::new().unwrap());
+    viewer.resized(1440.0, 900.0, 2.0);
+    viewer.tail = Some(Tail::new(live.clone()));
+    viewer.scratch = vec![path.parent().unwrap().to_owned()];
+    tell(&live, State::Designing, &path, None, &[]);
+    viewer.follow();
+    assert!(viewer.docs.is_empty() && viewer.crew.is_empty());
+    viewer.open(&path);
+    assert!(viewer.docs.len() == 1 && viewer.crew.len() == 1);
+    tell(&live, State::Designing, &path, None, &[&id(&path, "Board")]);
+    viewer.follow();
+    assert!(viewer.crew[0].busy());
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}

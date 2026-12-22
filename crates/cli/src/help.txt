@@ -13,6 +13,8 @@ LOOK
   s  show <node>                 ASCII wireframe plus the node's layout and properties
   k  tokens [query] [--css]      variables with every mode, or a CSS custom property sheet
   y  fonts [query]               font families installed here; another one is drawn as Inter
+  l  lint [node or page]         what a person would see is wrong: cut or faint text, layers out of
+                                 sight or of no size, screens that overlap, colors that skip their token
 
 MAKE
   n  new <file.fig>              a design with one empty page, "Page 1"
@@ -20,7 +22,8 @@ MAKE
   x  export <node>... | --all    components as code or pictures, made in parallel
        --to react|html|png       what to make (default react)
        -o <dir>                  write files instead of printing; png needs it
-  e  edit '<op>; <op>' | -       change the file; every op applies or none does
+  e  edit '<op>; <op>' | -       change the file; every op applies or none does. A line that starts
+                                 with # is a note. The reply tells what lint sees in what changed
      --in <node>                 keep to one layer: names mean what is in it, the rest is safe
      -o <file.png>               and draw what changed, in the same call  [--scale 1]
      --bg <#RRGGBB>              the color behind that picture, for a page too dark to read on

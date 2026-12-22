@@ -8,6 +8,7 @@ pub mod coretext;
 pub mod edit;
 pub mod file;
 pub mod kiwi;
+pub mod lint;
 pub mod live;
 pub mod page;
 pub mod path;
@@ -31,10 +32,27 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
+            Self::Io(path, error) => write!(f, "{}: {}", path.display(), said(error)),
             Self::Fig(error) => error.fmt(f),
             Self::Edit(message) => f.write_str(message),
         }
+    }
+}
+
+/// What the system answered, in words that say what to do next.
+pub fn said(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        // One of ours says more already.
+        _ if error.raw_os_error().is_none() => error.to_string(),
+        ErrorKind::NotFound => "there is no such file or folder".into(),
+        ErrorKind::AlreadyExists => "it is there already: use it, or take another name".into(),
+        ErrorKind::PermissionDenied => "this Mac does not let you read or write there: use another folder".into(),
+        ErrorKind::StorageFull => "the disk is full, so nothing was written: free some room and send it again".into(),
+        ErrorKind::ReadOnlyFilesystem => "that disk cannot be written: use another folder".into(),
+        ErrorKind::IsADirectory => "it is a folder: name a file".into(),
+        ErrorKind::NotADirectory => "a part of that path is a file, not a folder".into(),
+        _ => error.to_string(),
     }
 }
 

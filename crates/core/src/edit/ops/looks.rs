@@ -7,14 +7,12 @@ use super::bind::{Binding, member};
 use super::find::Layer;
 use super::paints::{Gradient, shadows};
 use super::values::{positive, style_of, text_data, within};
-use super::{Made, Run, Word, fail};
+use super::{Made, Run, Word, fail, meant};
 use crate::edit::{Fields, field, transform};
 use crate::kiwi::Val;
 use crate::page::{self, Kind};
 use crate::select;
 use crate::Result;
-
-const KEYS: &str = "x y w h fill stroke strokeWidth radius opacity visible clip shadow name text font fontSize fontWeight lineHeight letterSpacing textAlign layout gap padding align justify mode";
 
 /// The keys that only change how a layer looks, and move nothing.
 const LOOKS: [&str; 9] = ["fill", "shadow", "stroke", "strokeWidth", "radius", "opacity", "clip", "name", "mode"];
@@ -64,7 +62,7 @@ impl<'a> Change<'a> {
             "row" => Some(false),
             "column" => Some(true),
             "none" => None,
-            _ => return Err(select::unknown("layout", value, ["row", "column", "none"])),
+            _ => return Err(meant::choice("layout", value, &["row", "column", "none"])),
         };
         self.fields.push(("stackMode", self.column.map(|column| Val::Enum(if column { "VERTICAL" } else { "HORIZONTAL" }))));
         if self.column.is_some() && self.layer.column.is_none() {
@@ -96,7 +94,7 @@ impl<'a> Change<'a> {
             "left" => "LEFT",
             "center" => "CENTER",
             "right" => "RIGHT",
-            _ => return Err(select::unknown("textAlign", value, ["left", "center", "right"])),
+            _ => return Err(meant::choice("textAlign", value, &["left", "center", "right"])),
         };
         self.set("textAlignHorizontal", Val::Enum(align));
         Ok(())
@@ -111,8 +109,8 @@ impl<'a> Change<'a> {
             ("align", "baseline") if self.column == Some(true) => return fail("align=baseline is for layout=row, whose texts can stand on one line: in a column write start, center or end"),
             ("align", "baseline") => "BASELINE",
             ("justify", "between") => "SPACE_EVENLY",
-            ("align", _) => return Err(select::unknown("align", value, ["start", "center", "end", "baseline"])),
-            _ => return Err(select::unknown("justify", value, ["start", "center", "end", "between"])),
+            ("align", _) => return Err(meant::choice("align", value, &["start", "center", "end", "baseline"])),
+            _ => return Err(meant::choice("justify", value, &["start", "center", "end", "between"])),
         };
         self.set(if key == "align" { "stackCounterAlignItems" } else { "stackPrimaryAlignItems" }, Val::Enum(place));
         Ok(())
@@ -145,6 +143,9 @@ fn properties(key: &str) -> &'static [&'static str] {
 impl Run<'_, '_> {
     /// `set <node> key=value ...`, where the node may be a page to rename.
     pub(super) fn set(&mut self, node: &str, pairs: &[&Word]) -> Result<()> {
+        if pairs.is_empty() {
+            return fail(format!("set {node} to what? write set \"{node}\" key=value ..."));
+        }
         let page = self.whole_page(node)?;
         if let Some(page) = page.filter(|_| pairs.iter().all(|word| word.key.as_deref() == Some("name"))) {
             return self.rename_page(page, pairs);
@@ -168,6 +169,10 @@ impl Run<'_, '_> {
     /// Sets every pair of an op on a layer: component properties, then our own keys, then the texts
     /// of an instance named in quotes.
     pub(super) fn apply(&mut self, layer: &Layer, pairs: &[&Word], new: bool) -> Result<()> {
+        // One of the two would be lost without a word.
+        if let Some(twice) = (1..pairs.len()).find(|&at| pairs[..at].iter().any(|word| word.key == pairs[at].key && word.prop == pairs[at].prop)) {
+            return fail(format!("{} is given twice: leave one", pairs[twice].key.as_deref().unwrap_or_default()));
+        }
         let (props, plain): (Vec<&Word>, Vec<&Word>) = pairs.iter().partition(|word| word.prop);
         let mut texts = Vec::new();
         for word in props {
@@ -254,7 +259,7 @@ impl Run<'_, '_> {
             }
             "padding" => self.padding(change, key, value)?,
             "align" | "justify" => change.align(key, value)?,
-            _ => return Err(select::unknown("key", key, KEYS.split(' '))),
+            _ => return Err(meant::key(key)),
         }
         Ok(())
     }

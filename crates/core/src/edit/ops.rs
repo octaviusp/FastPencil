@@ -6,6 +6,7 @@ mod components;
 mod find;
 mod follow;
 mod looks;
+mod meant;
 mod pages;
 mod paints;
 mod tokens;
@@ -21,10 +22,10 @@ use open_pencil_fig::index::guid_string;
 pub(super) use follow::out_of_date;
 pub use values::hex;
 pub use words::fonts;
-use words::{Word, numbered, words};
+use words::{Op, Word, numbered, ops};
 
 use super::{Edit, Target};
-use crate::page::Page;
+use crate::page::{self, Page};
 use crate::select;
 use crate::{Error, FigFile, Result};
 
@@ -96,12 +97,12 @@ pub fn run(file: &mut FigFile, script: &str) -> Result<Vec<Made>> {
 /// As [`run`], for an agent that owns one layer: names mean the layers in it, components may come
 /// from anywhere, and an op on anything else fails. Agents side by side cannot undo each other.
 pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Edited> {
-    let ops = words(script)?;
+    let ops = ops(script)?;
     if ops.is_empty() {
         return fail("nothing to do: an edit is ops separated by “;”, as in set \"Title\" text=\"Hello\"");
     }
     let mut edit = Edit::new(file);
-    let ties = ops.iter().any(|op| matches!(op[0].value.as_str(), "use" | "mv" | "component" | "dup") || op.iter().any(|word| word.prop));
+    let ties = ops.iter().any(|op| matches!(op.words[0].value.as_str(), "use" | "mv" | "component" | "dup") || op.words.iter().any(|word| word.prop));
     let before = if ties { edit.knots() } else { HashSet::new() };
     let mut run = Run {
         edit: &mut edit,
@@ -121,12 +122,29 @@ pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Ed
     if let Some(area) = area {
         run.area = Some(run.own(area)?.target.guid);
     }
+    let mut wrong = Wrong::default();
     for (at, op) in ops.iter().enumerate() {
-        run.op(op).map_err(|error| match error {
-            Error::Edit(message) => Error::Edit(format!("op {}: {message}", at + 1)),
-            other => other,
-        })?;
+        let made = run.ids.len();
+        if wrong.waits(&op.words) {
+            wrong.lose(&op.words, made);
+            wrong.waiting += 1;
+            continue;
+        }
+        match run.op(&op.words) {
+            Ok(()) => {}
+            Err(Error::Edit(message)) => {
+                wrong.told.push(format!("op {}: {message}\n    {}", at + 1, op.short()));
+                wrong.lose(&op.words, made);
+                if wrong.told.len() == MOST {
+                    break;
+                }
+            }
+            // The file itself is at fault. What was found before says more.
+            Err(other) if wrong.told.is_empty() => return Err(other),
+            Err(_) => break,
+        }
     }
+    wrong.end()?;
     run.follow()?;
     run.slant()?;
     let (mut made, area) = (run.made, run.area.map(guid_string));
@@ -138,8 +156,24 @@ pub fn run_in(file: &mut FigFile, script: &str, area: Option<&str>) -> Result<Ed
     for (made, copies) in made.iter_mut().zip(components::copies(&edit, &layers)) {
         made.copies = copies;
     }
-    let troubles = edit.troubles();
+    let mut troubles = edit.troubles();
+    troubles.extend(overlooked(&edit, &made)?);
     Ok(Edited { made, area, troubles })
+}
+
+/// What else is plainly wrong with the layers a script made or changed, page by page.
+fn overlooked(edit: &Edit, made: &[Made]) -> Result<Vec<String>> {
+    let changed: HashSet<u64> = made.iter().filter(|made| !matches!(made.verb, "rm" | "token")).filter_map(|made| select::parse_id(&made.id)).collect();
+    let pages: HashSet<usize> = changed.iter().filter_map(|&guid| edit.page_of(guid)).collect();
+    let mut pages: Vec<usize> = pages.into_iter().collect();
+    pages.sort_unstable();
+    let mut told = Vec::new();
+    for at in pages {
+        let page = page::build(edit.file, &edit.variables, at)?;
+        let nodes: Vec<u32> = (0..page.nodes.len() as u32).filter(|&node| !page.nodes[node as usize].inside && changed.contains(&page.nodes[node as usize].guid)).collect();
+        told.extend(crate::lint::layers(&page, &nodes).into_iter().map(|problem| problem.says));
+    }
+    Ok(told)
 }
 
 /// Fails when a component has come to hold another or itself.
@@ -177,7 +211,7 @@ impl Run<'_, '_> {
             ("token", [name]) => self.token_op(name, None, &pairs),
             ("token", [name, value]) => self.token_op(name, Some(value), &pairs),
             ("rm", [node]) => self.remove(node),
-            _ => misused(verb, plain.first() == Some(&"page")),
+            _ => misused(verb, &op[1..]),
         }
     }
 
@@ -212,10 +246,10 @@ impl Run<'_, '_> {
 }
 
 /// The error for an op with words it does not take, or for one there is not.
-fn misused(verb: &str, page: bool) -> Result<()> {
+fn misused(verb: &str, words: &[Word]) -> Result<()> {
     let form = match verb {
         "set" => "set <node> key=value ...",
-        "new" if page => "new page \"<name>\"",
+        "new" if words.first().is_some_and(|word| word.key.is_none() && word.value == "page") => "new page \"<name>\"",
         "new" => "new <frame|rect|ellipse|text> \"<name>\" in <node> key=value ...",
         "use" => "use <component> in <node> key=value ... \"Prop\"=\"value\"",
         "mv" => "mv <node> in <node> [at=0], or mv <page> at=0",
@@ -223,7 +257,82 @@ fn misused(verb: &str, page: bool) -> Result<()> {
         "component" => "component <node>",
         "token" => "token \"<name>\" <value> [<mode>=<value> ...]",
         "rm" => "rm <node>",
-        _ => return Err(select::unknown("op", verb, VERBS)),
+        _ => return Err(meant::verb(verb)),
     };
-    fail(format!("write it as: {form}  (quote names that have spaces)"))
+    // `gap: 8`, `gap 8` and `gap = 8` are the usual reasons.
+    let bare = words.iter().filter(|word| word.key.is_none() && !word.quoted).map(|word| word.value.trim_end_matches([':', ',']));
+    let hint = match bare.skip(1).find(|word| meant::is_key(word)) {
+        Some(key) => format!("{key} takes its value with = and no spaces: {key}=8"),
+        None => "quote names that have spaces".into(),
+    };
+    fail(format!("write it as: {form}  ({hint})"))
+}
+
+/// More errors than this are not told at once: they have one cause, or a call to the help.
+const MOST: usize = 8;
+
+/// What went wrong in a script. The ops after an error are still tried, so that one reply tells
+/// all there is to fix, but for those that need what never came to be: they are not at fault.
+#[derive(Default)]
+struct Wrong {
+    told: Vec<String>,
+    /// Names of what failed ops would have made, moved or renamed, folded.
+    lost: Vec<String>,
+    /// How many layers there were when one was not made: `@4` is of nothing if this is 3.
+    from: Option<usize>,
+    waiting: usize,
+}
+
+impl Wrong {
+    fn lose(&mut self, words: &[Word], made: usize) {
+        let verb = words[0].value.as_str();
+        if !matches!(verb, "set" | "mv" | "component" | "token" | "rm") {
+            self.from.get_or_insert(made);
+        }
+        let named = words[1..].iter().filter(|word| match &word.key {
+            Some(key) => key == "name" && !word.prop,
+            None => !matches!(verb, "set" | "rm"),
+        });
+        let last = |word: &Word| select::fold(word.value.rsplit('/').next().unwrap_or_default());
+        // The place something goes in is after `in`, and is there.
+        let place = words.iter().position(|word| word.key.is_none() && !word.quoted && word.value == "in").and_then(|at| words.get(at + 1));
+        self.lost.extend(named.filter(|word| Some(*word) != place).map(last));
+        if verb == "token" {
+            self.lost.extend(words.get(1).map(|word| select::fold(&word.value)));
+        }
+    }
+
+    /// Whether an op says something that is not there because of an earlier one.
+    fn waits(&self, words: &[Word]) -> bool {
+        let lost = |name: &str| self.lost.iter().any(|lost| *lost == select::fold(name));
+        !self.told.is_empty()
+            && words[1..].iter().any(|word| match &word.key {
+                Some(_) => word.value.strip_prefix('$').is_some_and(|name| lost(name) || name.rsplit('/').next().is_some_and(lost)),
+                None => match numbered(&word.value).filter(|_| !word.quoted) {
+                    Some((number, _)) => self.from.is_some_and(|from| number > from),
+                    None => word.value.split('/').any(lost),
+                },
+            })
+    }
+
+    fn end(self) -> Result<()> {
+        if self.told.is_empty() {
+            return Ok(());
+        }
+        let waiting = match self.waiting {
+            0 => String::new(),
+            1 => "\n1 more op needs what these make, and was not tried".into(),
+            count => format!("\n{count} more ops need what these make, and were not tried"),
+        };
+        fail(format!("{}{waiting}", self.told.join("\n")))
+    }
+}
+
+impl Op<'_> {
+    /// The op as it was written, on one line that is not too long.
+    fn short(&self) -> String {
+        const ROOM: usize = 120;
+        let line = self.line.replace('\n', "\\n");
+        if line.chars().count() <= ROOM { line } else { line.chars().take(ROOM).chain(['…']).collect() }
+    }
 }

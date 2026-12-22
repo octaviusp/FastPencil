@@ -588,6 +588,8 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
     if !measuring {
         viewer.tail = live::folder().map(|folder| Tail::new(folder.join("live")));
         viewer.calm = calm();
+        // As events name them: whole, with no links on the way.
+        viewer.scratch = [std::env::temp_dir(), "/tmp".into(), "/var/folders".into()].iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     }
     files.iter().for_each(|file| viewer.open(file));
     let view = View::new(viewer, bench, started, mtm);

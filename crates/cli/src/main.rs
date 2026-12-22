@@ -88,12 +88,19 @@ fn run(args: &Args, out: &mut String) -> Result<(), String> {
         Command::Brief => team::brief(args, &files()?, out),
         Command::Done => team::done(args, &files()?, out),
         Command::Fonts => look::fonts(args, out),
+        Command::Lint => see::lint(args, &files()?, ui, out),
         Command::New => make::new(args, out),
         Command::Open => make::open(args),
     }
 }
 
 fn main() {
+    // Whoever called reads one line on what to do, not a trace of ours. A design is replaced whole
+    // or not at all, so it is sound whatever happens here.
+    std::panic::set_hook(Box::new(|broke| {
+        let at = broke.location().map(|at| format!(" ({}:{})", at.file(), at.line())).unwrap_or_default();
+        eprintln!("fastpencil: this is a fault of FastPencil{at}, not of what you asked. The file is whole: look at it with tree, then send the ops in smaller groups");
+    }));
     let mut out = String::new();
     let result = args::parse(std::env::args().skip(1)).and_then(|args| run(&args, &mut out));
     // A reader that stops early, as `head` does, is not an error.

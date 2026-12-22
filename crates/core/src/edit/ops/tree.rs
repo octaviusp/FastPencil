@@ -5,11 +5,10 @@ use open_pencil_fig::model::NodeType;
 
 use super::find::Layer;
 use super::values::{solid, text_data};
-use super::{Run, Word, fail};
+use super::{Run, Word, fail, meant};
 use crate::edit::{Fields, transform, vector};
 use crate::kiwi::Val;
 use crate::page::Kind;
-use crate::select;
 use crate::Result;
 
 impl Run<'_, '_> {
@@ -22,7 +21,7 @@ impl Run<'_, '_> {
             "rect" => ("ROUNDED_RECTANGLE", Kind::Rect),
             "ellipse" => ("ELLIPSE", Kind::Ellipse),
             "text" => ("TEXT", Kind::Text),
-            _ => return Err(select::unknown("shape", shape, ["frame", "rect", "ellipse", "text", "page"])),
+            _ => return Err(meant::shape(shape)),
         };
         let mut fields = base(guid, place, ty, name);
         fields.push(("size", Some(vector(100.0, 100.0))));

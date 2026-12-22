@@ -1,7 +1,7 @@
 //! Changes to a file. An [`Edit`] gathers changes to records, writes them in one pass, then lays
 //! out again only what they moved. Nothing reaches the disk until the caller saves.
 
-mod fits;
+pub(crate) mod fits;
 mod ops;
 mod settle;
 

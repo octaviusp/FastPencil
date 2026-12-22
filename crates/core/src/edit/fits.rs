@@ -11,7 +11,7 @@ const SEEN: f64 = 1.0;
 
 /// What is wrong with how a text shows, in words for the reply. Letters its saved glyphs draw were
 /// not changed, so there is nothing to say of them.
-pub(super) fn trouble(page: &Page, node: u32) -> Option<String> {
+pub(crate) fn trouble(page: &Page, node: u32) -> Option<String> {
     let layer = &page.nodes[node as usize];
     let text = layer.text.as_ref().filter(|text| text.saved.is_empty() && !text.chars.trim().is_empty())?;
     if page.ancestry(node).iter().any(|&above| !page.nodes[above as usize].visible) {

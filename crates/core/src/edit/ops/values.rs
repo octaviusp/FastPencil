@@ -2,7 +2,7 @@
 
 use open_pencil_scene_graph::variables::{Literal, Variable, VariableType};
 
-use super::{Run, fail};
+use super::{Run, fail, meant};
 use crate::kiwi::Val;
 use crate::select;
 use crate::Result;
@@ -60,7 +60,7 @@ impl Run<'_, '_> {
         }
         match value.trim_end_matches("px").parse::<f32>() {
             Ok(number) if number.is_finite() => Ok((number, None)),
-            _ => fail(format!("{key}={value} is not a number")),
+            _ => Err(meant::number(key, value)),
         }
     }
 

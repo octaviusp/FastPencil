@@ -24,6 +24,7 @@ pub enum Command {
     Brief,
     Done,
     Fonts,
+    Lint,
     Version,
 }
 
@@ -68,18 +69,83 @@ fn command(word: &str) -> Option<Command> {
         "b" | "brief" => Command::Brief,
         "d" | "done" => Command::Done,
         "y" | "fonts" => Command::Fonts,
+        "l" | "lint" => Command::Lint,
         "help" => Command::Help,
         "version" => Command::Version,
         _ => return None,
     })
 }
 
+const COMMANDS: [&str; 18] = ["components", "pages", "tree", "find", "show", "tokens", "fonts", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
+
+/// The error for a command there is not, with the one that was probably meant.
+fn unknown(word: &str) -> String {
+    let meant = match word.to_lowercase().trim_start_matches('-') {
+        "render" | "screenshot" | "image" | "picture" | "png" | "preview" => "shot",
+        "create" | "init" | "touch" => "new",
+        "ls" | "list" | "layers" | "cat" | "read" | "get" => "tree",
+        "search" | "grep" => "find",
+        "check" | "validate" | "verify" | "review" => "lint",
+        "variables" | "vars" => "tokens",
+        "workspace" | "workspaces" => "ws",
+        "view" | "watch" => "open",
+        "finish" => "done",
+        op @ ("set" | "use" | "mv" | "move" | "dup" | "rm" | "delete" | "remove" | "component" | "token" | "update" | "apply") => {
+            return format!("unknown command \"{op}\"; what changes a design goes in edit: fastpencil edit 'set \"Title\" text=\"Hello\"'");
+        }
+        "undo" => return "there is no undo: set back what changed, or take the copy you made of the file".into(),
+        other => match fastpencil_core::select::closest(other, COMMANDS).first() {
+            Some(near) => near,
+            None => return format!("unknown command \"{word}\"; there is {}", COMMANDS.join(", ")),
+        },
+    };
+    format!("unknown command \"{word}\"; did you mean {meant}? `fastpencil help` lists them all")
+}
+
+/// The flags, and the commands each is for where it is not for all.
+const FLAGS: [(&str, &[Command]); 17] = [
+    ("-w", &[]),
+    ("-f", &[]),
+    ("--json", &[]),
+    ("--as", &[]),
+    ("-d", &[Command::Tree]),
+    ("--from", &[Command::New, Command::Workspaces]),
+    ("--in", &[Command::Edit, Command::Team, Command::Tree, Command::Show, Command::Shot, Command::Brief, Command::Done, Command::Lint]),
+    ("--type", &[Command::Find]),
+    ("--to", &[Command::Export]),
+    ("-o", &[Command::Export, Command::Edit, Command::Shot]),
+    ("--scale", &[Command::Export, Command::Edit, Command::Shot]),
+    ("--bg", &[Command::Edit, Command::Shot]),
+    ("--css", &[Command::Tokens]),
+    ("--all", &[Command::Export, Command::Edit]),
+    ("--help", &[]),
+    ("--version", &[]),
+    ("--out", &[Command::Export, Command::Edit, Command::Shot]),
+];
+
+fn unknown_flag(flag: &str, command: Command) -> String {
+    let fits = FLAGS.iter().filter(|(_, commands)| commands.is_empty() || commands.contains(&command)).map(|(flag, _)| *flag);
+    let near: Vec<&str> = fastpencil_core::select::closest(flag.trim_start_matches('-'), fits.map(|flag| flag.trim_start_matches('-')));
+    let hint = near.first().map_or_else(|| "run `fastpencil help`".to_owned(), |near| format!("did you mean {}{near}?", if near.len() == 1 { "-" } else { "--" }));
+    format!("unknown flag {flag}; {hint}")
+}
+
 pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
     let mut chosen = false;
-    let mut words = words.into_iter();
+    let mut given: Vec<&'static str> = Vec::new();
+    // `--scale=2` is `--scale 2`.
+    let mut words = words.into_iter().flat_map(|word| match word.split_once('=') {
+        Some((flag, value)) if FLAGS.iter().any(|(known, _)| known.len() > 2 && *known == flag) => vec![flag.to_owned(), value.to_owned()],
+        _ => vec![word],
+    });
     while let Some(word) = words.next() {
-        let mut value = |flag: &str| words.next().ok_or(format!("{flag} needs a value"));
+        given.extend(FLAGS.iter().find(|(flag, _)| *flag == word).map(|(flag, _)| *flag));
+        let mut value = |flag: &str| match words.next() {
+            Some(value) if value.starts_with('-') => Err(format!("{flag} needs a value, and what follows is {value}")),
+            Some(value) => Ok(value),
+            None => Err(format!("{flag} needs a value")),
+        };
         match word.as_str() {
             "-w" | "--workspace" => args.workspaces.push(value("-w")?),
             "-f" | "--file" => args.files.push(value("-f")?.into()),
@@ -110,11 +176,9 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 chosen = true;
             }
             // A lone `-` is `edit` reading standard input.
-            flag if flag.len() > 1 && flag.starts_with('-') && args.command != Command::Edit => {
-                return Err(format!("unknown flag {flag}; run `fastpencil help`"));
-            }
+            flag if flag.len() > 1 && flag.starts_with('-') => return Err(unknown_flag(flag, args.command)),
             _ if !chosen => {
-                args.command = command(&word).ok_or(format!("unknown command \"{word}\"; run `fastpencil help`"))?;
+                args.command = command(&word).ok_or_else(|| unknown(&word))?;
                 chosen = true;
             }
             _ => args.rest.push(word),
@@ -123,13 +187,20 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if args.bg.is_some() && !(args.command == Command::Shot || args.command == Command::Edit && args.out.is_some()) {
         return Err("--bg goes with shot, and with edit -o".into());
     }
+    // A flag that would do nothing is a mistake about what the command does.
+    if let Some((flag, commands)) = FLAGS.iter().find(|(flag, commands)| given.contains(flag) && !commands.is_empty() && !commands.contains(&args.command)) {
+        let named: Vec<&str> = COMMANDS.into_iter().filter(|name| command(name).is_some_and(|command| commands.contains(&command))).collect();
+        return Err(format!("{flag} goes with {}", named.join(", ")));
+    }
+    let one = matches!(args.command, Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint | Command::Find | Command::Components | Command::Tokens | Command::Fonts | Command::New);
+    if one && args.rest.len() > 1 {
+        return Err(format!("this takes one name and got {}: put quotes around one that has spaces, as \"{}\"", args.rest.len(), args.rest.join(" ")));
+    }
     match args.command {
         Command::Edit | Command::Team => {}
         // An agent looks at its own area unless it names something else.
-        Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done if args.rest.is_empty() => args.rest.extend(args.area.take()),
-        Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done => args.area = None,
-        _ if args.area.is_some() => return Err("--in goes with edit, team, tree, show, shot, brief and done".into()),
-        _ => {}
+        Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint if args.rest.is_empty() => args.rest.extend(args.area.take()),
+        _ => args.area = None,
     }
     Ok(args)
 }
@@ -137,6 +208,10 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
 impl Args {
     /// Tells a viewer that this agent was at a design, and which layers it touched.
     pub fn tell(&self, state: State, file: &std::path::Path, area: Option<&str>, layers: Vec<String>) {
+        // The tests of this crate work on files of their own, which are no news to a viewer.
+        if cfg!(test) {
+            return;
+        }
         let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
         let named = || std::env::var("FASTPENCIL_AS").ok();
         let said = |name: &String| !name.trim().is_empty();
@@ -192,6 +267,23 @@ mod tests {
         assert!(parsed("t -d x").is_err());
         assert!(parsed("c -w").is_err());
         assert!(parsed("pages --in 1:2").is_err());
+        for (line, says) in [
+            ("edti x", "did you mean edit?"),
+            ("render Home", "did you mean shot?"),
+            ("set Home gap=4", "goes in edit"),
+            ("undo", "no undo"),
+            ("tree --dept 2", "unknown flag --dept"),
+            ("edit x --inn 1:2", "did you mean --in?"),
+            ("tree --css", "--css goes with tokens"),
+            ("shot Sign in -o a.png", "\"Sign in\""),
+            ("shot Home -o -", "-o needs a value"),
+            ("shot Home -o --scale 2", "-o needs a value, and what follows is --scale"),
+        ] {
+            let error = parsed(line).unwrap_err();
+            assert!(error.contains(says), "{line}: {error}");
+        }
+        assert_eq!(parsed("shot Home -o a.png --scale=2").unwrap().scale, Some(2.0));
+        assert_eq!(parsed("edit gap=4").unwrap().rest, ["gap=4"]);
         assert_eq!(parsed("tree --in 1:2").unwrap().rest, ["1:2"]);
         assert_eq!(parsed("--in 1:2 edit -").unwrap().area.as_deref(), Some("1:2"));
     }

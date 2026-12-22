@@ -28,7 +28,7 @@ pub fn list() -> Result<Vec<Workspace>, String> {
 fn change<T>(work: impl FnOnce(&mut Vec<Workspace>) -> Result<T, String>) -> Result<T, String> {
     let path = config()?;
     let folder = path.parent().unwrap_or(&path);
-    std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    std::fs::create_dir_all(folder).map_err(|error| format!("{}: {}", folder.display(), crate::said(&error)))?;
     let _turn = crate::file::lock_folder(folder).map_err(|error| error.to_string())?;
     let mut all = list()?;
     let done = work(&mut all)?;
@@ -41,7 +41,7 @@ fn save(workspaces: &[Workspace]) -> Result<(), String> {
     let text: String = workspaces.iter().map(|w| format!("{}\t{}\n", w.name, w.dir.display())).collect();
     let part = path.with_extension("part");
     let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path));
-    written.map_err(|error| format!("{}: {error}", path.display()))
+    written.map_err(|error| format!("{}: {}", path.display(), crate::said(&error)))
 }
 
 /// A folder under a name a workspace can have.
@@ -49,7 +49,7 @@ fn folder(name: &str, dir: &str) -> Result<Workspace, String> {
     if name.is_empty() || name.contains(['\t', '\n']) {
         return Err("a workspace name is one line without tabs".into());
     }
-    let dir = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {error}"))?;
+    let dir = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {}", crate::said(&error)))?;
     if !dir.is_dir() || dir.to_string_lossy().contains(['\t', '\n']) {
         return Err(format!("{} is not a folder a workspace can name", dir.display()));
     }
@@ -75,7 +75,7 @@ pub fn add(name: &str, dir: &str) -> Result<Workspace, String> {
 /// The workspace a folder is, or a new one under the folder's own name: `kit`, or `kit-2` where
 /// another folder is `kit`.
 pub fn add_folder(dir: &Path) -> Result<Workspace, String> {
-    let dir = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    let dir = dir.canonicalize().map_err(|error| format!("{}: {}", dir.display(), crate::said(&error)))?;
     let own = dir.file_name().ok_or_else(|| format!("{} has no name to give a workspace", dir.display()))?.to_string_lossy();
     change(|all| {
         let same = |w: &&Workspace| w.dir == dir || w.dir.canonicalize().is_ok_and(|known| known == dir);
@@ -106,7 +106,7 @@ pub fn create(name: &str, dir: Option<&str>, from: Option<&Path>) -> Result<(Wor
         if let Some(taken) = all.iter().find(|w| w.name == name) {
             return Err(format!("workspace \"{name}\" is {} already", taken.dir.display()));
         }
-        std::fs::create_dir_all(dir).map_err(|error| format!("{dir}: {error}"))?;
+        std::fs::create_dir_all(dir).map_err(|error| format!("{dir}: {}", crate::said(&error)))?;
         let made = folder(name, dir)?;
         // A disk that ignores case gives two names one folder.
         if let Some(taken) = all.iter().find(|w| w.dir == made.dir) {
@@ -141,7 +141,7 @@ pub fn start(path: &Path, from: Option<&Path>, workspaces: &[String]) -> Result<
     let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
     let copied = std::fs::copy(&from, &part).and_then(|_| std::fs::hard_link(&part, path));
     let _ = std::fs::remove_file(&part);
-    copied.map_err(|error| format!("{}: {error}", path.display()))
+    copied.map_err(|error| format!("{}: {}", path.display(), crate::said(&error)))
 }
 
 /// A workspace by its name.
@@ -201,11 +201,14 @@ pub fn figs(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn missing(path: &Path) -> String {
+    if path.is_dir() {
+        return format!("{} is a folder: name a .fig file in it, or name the folder with `fastpencil ws add <name> {}`", path.display(), path.display());
+    }
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_fig(Path::new(n))).collect();
     let wanted = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let near = crate::select::closest(&wanted, names.iter().map(String::as_str));
-    let hint = if near.is_empty() { String::new() } else { format!("; did you mean \"{}\"?", near.join("\", \"")) };
+    let hint = if near.is_empty() { format!("; make it with fastpencil new {}", path.display()) } else { format!("; did you mean \"{}\"?", near.join("\", \"")) };
     format!("no file {}{hint}", path.display())
 }
 

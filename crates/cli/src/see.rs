@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fastpencil_core::lint::Problem;
 use fastpencil_core::page::{self, Page};
 use fastpencil_core::select::{self, Outline};
 use fastpencil_core::{FigFile, ascii};
@@ -127,4 +128,64 @@ pub fn show(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<
         }
     }
     Ok(())
+}
+
+/// What is wrong in each file, or in one layer or page of them.
+pub fn lint(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<(), String> {
+    let query = args.rest.first();
+    let found: Vec<(&Path, Vec<Problem>)> = match query {
+        None => paths.iter().map(PathBuf::as_path).zip(load::each(paths, |file| problems(file, None))?).collect(),
+        Some(query) => {
+            // A page goes by its name too, as in the ops of an edit.
+            let named = load::each(paths, |file| {
+                let outline = Outline::new(file);
+                let page = outline.pages().find(|&(_, record, name)| name == query || outline.layer(record).id() == *query).map(|(at, ..)| at);
+                page.map(|at| problems(file, Some(at))).transpose()
+            })?;
+            let mut pages: Vec<(&Path, Vec<Problem>)> = paths.iter().zip(named).filter_map(|(path, found)| Some((path.as_path(), found?))).collect();
+            if pages.is_empty() {
+                let (path, Found { page, node }) = one(paths, query)?;
+                let file = FigFile::open(path).map_err(|error| load::describe(path, error))?;
+                pages.push((path, fastpencil_core::lint::page(&page, Some(node), &page::variables(&file))));
+            }
+            pages
+        }
+    };
+    if args.json {
+        let rows: Vec<(&Path, &Problem)> = found.iter().flat_map(|(path, list)| list.iter().map(move |problem| (*path, problem))).collect();
+        let row = |(path, problem): &(&Path, &Problem)| {
+            Json::Object(vec![("file", Json::text(path.display().to_string())), ("id", Json::text(&problem.id)), ("what", Json::text(problem.what)), ("says", Json::text(&problem.says))])
+        };
+        Json::list(&rows, row).write(out);
+        out.push('\n');
+        return Ok(());
+    }
+    for (path, list) in &found {
+        let count = match list.len() {
+            0 => "nothing to fix".into(),
+            1 => "1 thing to fix".into(),
+            count => format!("{count} things to fix"),
+        };
+        out.push_str(&format!("{}  {count}\n", ui.bold(&load::name(path))));
+        told(list, 40, out);
+    }
+    Ok(())
+}
+
+/// The first of some problems, a line each.
+pub fn told(list: &[Problem], most: usize, out: &mut String) {
+    list.iter().take(most).for_each(|problem| out.push_str(&format!("  {}\n", problem.says)));
+    if list.len() > most {
+        out.push_str(&format!("  … and {} more: fix these, then `fastpencil lint` again\n", list.len() - most));
+    }
+}
+
+/// The problems of one page, or of all.
+fn problems(file: &FigFile, only: Option<usize>) -> fastpencil_core::Result<Vec<Problem>> {
+    let variables = page::variables(file);
+    let mut found = Vec::new();
+    for (at, ..) in Outline::new(file).pages().filter(|(at, ..)| only.is_none_or(|only| only == *at)) {
+        found.extend(fastpencil_core::lint::page(&page::build(file, &variables, at)?, None, &variables));
+    }
+    Ok(found)
 }

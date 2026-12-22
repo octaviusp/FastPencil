@@ -165,6 +165,12 @@ pub fn done(args: &Args, paths: &[PathBuf], out: &mut String) -> Result<(), Stri
     let area = &page.nodes[node as usize];
     args.tell(State::Done, path, Some(&area.id()), Vec::new());
     out.push_str(&format!("done      {}  {}\n", area.id(), area.name));
+    let file = FigFile::open(path).map_err(|error| error.to_string())?;
+    let left = fastpencil_core::lint::page(&page, Some(node), &page::variables(&file));
+    if !left.is_empty() {
+        out.push_str("but look at this first, and say done again:\n");
+        see::told(&left, 8, out);
+    }
     Ok(())
 }
 
