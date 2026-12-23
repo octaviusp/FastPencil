@@ -268,6 +268,19 @@ impl Doc {
         }
     }
 
+    /// The name of the component a layer is in, or is, on whatever page.
+    pub fn component_of(&self, guid: u64) -> Option<&str> {
+        let index = &self.file.doc.index;
+        let mut record = index.find(guid)?;
+        while index.records[record].ty != index.ids.canvas {
+            if let Some(found) = self.components.iter().find(|component| component.guid == index.records[record].guid) {
+                return Some(&found.name);
+            }
+            record = index.find(index.records[record].parent)?;
+        }
+        None
+    }
+
     /// A layer on the page shown.
     pub fn place(&self, guid: u64) -> Option<u32> {
         self.places.get(&guid).copied()

@@ -85,6 +85,10 @@ pub struct Agent {
     /// What it works on: its area or, without one, the board it last touched.
     pub board: Option<u64>,
     pub title: String,
+    /// The component its last edit was in, by name.
+    pub part: Option<String>,
+    /// It drew or finished on a page that nobody has looked at since.
+    pub unseen: bool,
     color: usize,
     /// The page it was last on, by its id.
     pub page: u64,
@@ -377,6 +381,8 @@ pub fn find<'a>(crew: &'a mut Vec<Agent>, event: &Event, start: Point) -> &'a mu
         name,
         board: None,
         title: String::new(),
+        part: None,
+        unseen: false,
         color,
         page: 0,
         placed: 0,

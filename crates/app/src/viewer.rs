@@ -40,6 +40,8 @@ pub enum Action {
     Ask,
     Open(PathBuf),
     Page(usize),
+    /// Goes to a page where agents work, and along with them.
+    Work(usize),
     Layer(u32),
     /// Goes to a layer wherever it is in the file.
     Reveal(u64),
@@ -206,6 +208,8 @@ pub struct Viewer {
     pub drift: Drift,
     /// The view went close to what is being drawn, and goes back when that is over.
     close_up: bool,
+    /// Since when there is work on another page than the one shown, and whether it goes on.
+    pub away: Option<(Instant, bool)>,
 }
 
 /// How long the way out of a board that plays stays told.
@@ -288,6 +292,7 @@ impl Viewer {
             glide: None,
             drift: Drift::default(),
             close_up: false,
+            away: None,
         }
     }
 
@@ -401,7 +406,9 @@ impl Viewer {
             self.toast = None;
             self.refresh();
         }
-        let coming_in = !self.calm && self.toast.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs_f32() < COMES);
+        self.notice();
+        let fresh = |since: Instant| since.elapsed().as_secs_f32() < COMES;
+        let coming_in = !self.calm && (self.toast.as_ref().is_some_and(|(_, since)| fresh(*since)) || self.away.is_some_and(|(since, _)| fresh(since)));
         self.panels_stale |= coming_in;
         let before = self.carries.len();
         self.carries.retain(|carry| !carry.over());
@@ -515,6 +522,24 @@ impl Viewer {
         self.crew.iter().filter(move |agent| page == Some((agent.file.as_path(), agent.page)))
     }
 
+    /// Those on other pages of the design shown who work, or did and nobody saw it.
+    pub fn elsewhere(&self) -> impl Iterator<Item = &Agent> {
+        let page = self.doc().map(|doc| (doc.path.as_path(), doc.page.guid));
+        self.crew.iter().filter(move |agent| page.is_some_and(|(path, page)| agent.file == path && agent.page != 0 && agent.page != page) && (agent.busy() || agent.unseen))
+    }
+
+    /// Notes what the person sees by now, and when work on other pages comes, ends and goes.
+    fn notice(&mut self) {
+        if let Some((path, page)) = self.active.map(|at| (&self.docs[at].path, self.docs[at].page.guid)) {
+            self.crew.iter_mut().filter(|agent| agent.file == *path && agent.page == page).for_each(|agent| agent.unseen = false);
+        }
+        let now = self.elsewhere().map(Agent::busy).reduce(|a, b| a || b);
+        if now != self.away.map(|(_, busy)| busy) {
+            self.away = now.map(|busy| (self.away.map_or_else(Instant::now, |(since, _)| since), busy));
+            self.refresh();
+        }
+    }
+
     /// Whether an edit is on its way in, or an agent on its way somewhere.
     fn coming(&self) -> bool {
         self.doc().is_some_and(|doc| doc.motion.is_some()) || self.here().any(Agent::moving)
@@ -525,7 +550,7 @@ impl Viewer {
         let carded = |agent: &Agent| self.cards.iter().any(|card| card.wanted.path == agent.file);
         !self.calm
             && match self.doc() {
-                Some(_) => self.here().any(Agent::busy) || self.arriving().is_some(),
+                Some(_) => self.here().chain(self.elsewhere()).any(Agent::busy) || self.arriving().is_some(),
                 None => self.crew.iter().any(|agent| agent.busy() && carded(agent)),
             }
     }
@@ -694,6 +719,14 @@ impl Viewer {
             Action::Page(page) => {
                 self.show_page(page);
                 self.first_view();
+            }
+            Action::Work(page) => {
+                self.show_page(page);
+                self.first_view();
+                self.along = true;
+                if let Some(to) = self.near().or_else(|| Some(self.fitted(self.doc()?.whole()?, 1.0))) {
+                    self.glide_to(to);
+                }
             }
             Action::Layer(node) => self.select(Some(node)),
             Action::Reveal(guid) => self.reveal(guid),
@@ -1155,11 +1188,14 @@ impl Viewer {
         let find = |guid: u64| doc.place(guid);
         let area = event.area.as_deref().and_then(select::parse_id);
         let area_node = area.and_then(find);
+        // That one is done is worth telling too, whoever drew it.
+        let tells = event.age() < RECENT && (!event.layers.is_empty() || event.state == live::State::Done);
         if event.layers.is_empty()
             && let Some(agent) = self.crew.iter_mut().find(|agent| agent.is(event) && agent.building())
         {
             // It has a word to say while its hand is still at it.
             agent.hear(event);
+            agent.unseen |= tells;
             return self.refresh();
         }
         let touched = if plan.is_empty() { crew::plan(plan, &event.layers, true) } else { plan };
@@ -1176,7 +1212,10 @@ impl Viewer {
         // It may be on a page that is not on screen.
         let board = area.or_else(|| touched.iter().rev().find_map(|(layer, _)| doc.board_of(*layer)));
         let title = board.and_then(|board| doc.name(board));
-        let page = area.into_iter().chain(touched.iter().map(|(layer, _)| *layer)).find_map(|layer| doc.page_of(layer)).and_then(|page| doc.page_guid(page));
+        let part = touched.last().and_then(|(layer, _)| doc.component_of(*layer)).map(str::to_owned);
+        // What is left of its last edit may be on another page than this one.
+        let told = event.layers.iter().filter_map(|id| select::parse_id(select::holder(id)));
+        let page = area.into_iter().chain(told).chain(touched.iter().map(|(layer, _)| *layer)).find_map(|layer| doc.page_of(layer)).and_then(|page| doc.page_guid(page));
         let here = doc.page.guid;
         if event.area.is_none() {
             // Someone who keeps to no area took over one that nobody works on.
@@ -1188,6 +1227,10 @@ impl Viewer {
         }
         agent.hear(event);
         agent.page = page.unwrap_or(if agent.page == 0 { here } else { agent.page });
+        if !event.layers.is_empty() {
+            agent.part = part;
+        }
+        agent.unseen |= tells;
         if event.age() < RECENT {
             agent.touched = touched;
         }

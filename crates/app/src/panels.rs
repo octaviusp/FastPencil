@@ -5,6 +5,7 @@ use std::path::Path;
 
 use fastpencil_core::page::{Kind, Node, Paint};
 
+use crate::away::{self, away};
 use crate::crew::{on, summary};
 use crate::doc::Doc;
 use crate::icons::Icon;
@@ -252,6 +253,17 @@ fn signs(viewer: &Viewer, file: &Path, most: usize) -> f32 {
     }
 }
 
+/// The room what is over the strip takes.
+pub fn stacked(viewer: &Viewer) -> f32 {
+    let noted = viewer.doc().is_some_and(|doc| away(viewer, doc).is_some());
+    match (noted, viewer.marks().next().is_some()) {
+        (false, false) => 0.0,
+        (true, false) => away::ROOM,
+        (false, true) => 60.0,
+        (true, true) => away::ROOM * 2.0,
+    }
+}
+
 /// The controls of a file, all of them: its pages, its components, search and zoom.
 fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
     let page = doc.pages.iter().find(|(at, _)| *at == doc.at).map_or("", |(_, name)| name.as_str());
@@ -282,7 +294,14 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
     ui.hit(rect, Action::Nothing);
     let middle = top + 20.0;
     let mut x = left + 4.0;
+    let away = away(viewer, doc);
+    // The way to the components leads there when that is what is worked on.
+    let leads = if away.as_ref().is_some_and(|away| away.parts) { Icon::Component } else { Icon::Pages };
+    let mut lead = rect;
     for ((icon, text, action), width) in tools.into_iter().zip(widths) {
+        if icon == leads {
+            lead = [x, top + 4.0, x + width, top + 36.0];
+        }
         let color = if icon == Icon::Cursor && viewer.along { SIGNAL } else { TEXT };
         tool(ui, icon, text, (x, middle), width, color, action);
         x += width;
@@ -301,7 +320,10 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
         ui.hit(area, action);
         x += wide;
     }
-    handed(viewer, ui, w, top - 24.0);
+    if let Some(away) = &away {
+        away::draw(viewer, away, ui, lead, w);
+    }
+    handed(viewer, ui, w, top - if away.is_some() { away::ROOM + 8.0 } else { 24.0 });
 }
 
 /// What is highlighted, over the strip: how many layers, the command that tells an agent, and the

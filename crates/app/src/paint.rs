@@ -371,7 +371,7 @@ fn actions(viewer: &Viewer, ui: &mut Ui<Action>, name: &str, size: &str, by: Rec
     let named = ui.width(name, 13.0, true).min(180.0).min((view.x1 as f32 - 24.0 - rest).max(36.0));
     let total = rest + named;
     // Under the layer, or as near as the window lets it and clear of the strips below.
-    let below = if viewer.marks().next().is_some() { 172.0 } else { 112.0 };
+    let below = 112.0 + panels::stacked(viewer);
     let left = ui.whole((by.center().x as f32 - total / 2.0).clamp(12.0, (view.x1 as f32 - total - 12.0).max(12.0)));
     let top = ui.whole((by.y1 as f32 + 16.0).clamp(view.y0 as f32 + 12.0, (view.y1 as f32 - below).max(view.y0 as f32 + 12.0)));
     let rect = [left, top, left + total, top + 40.0];

@@ -344,7 +344,7 @@ constexpr sampler near_edge(filter::linear, mip_filter::linear, address::clamp_t
 #ifndef PROGRAM
 // The interface's signals, computed where they show. An agent has marks of its own, by number:
 // 0 dots, 1 lines, 2 cells, 3 rings. All sizes are points; `edge` is half a pixel in them.
-enum { MARKS = 16, SIGN, HATCH, SEED, WORDMARK };
+enum { MARKS = 16, SIGN, HATCH, SEED, WORDMARK, TRAIL };
 constant float3 DARK = float3(6, 7, 7) / 255, BONE = float3(233, 236, 228) / 255;
 
 static float hash(float2 p) {
@@ -444,6 +444,11 @@ static float4 signal(uint kind, device const Prim &p, float2 local, float3 paint
         case SIGN: return float4(paint, sign_ink(at / size, p.radii, time, edge / size.x));
         case HATCH: return float4(paint, 0.5 * below(edge / 9 + 0.05, abs(fract((at.x + at.y - time * p.params.x * 7) / 9) - 0.5) * 2 - 0.27));
         case SEED: return seed(at - size * 0.5, size, p.radii, paint, time, edge);
+        // Around the box `radii.y` inside its own, whose corners are `radii.x`.
+        case TRAIL: {
+            float2 lit = light(local, p.rect + float4(1, 1, -1, -1) * p.radii.y, float4(p.radii.x), float2(fract(time * 0.22), p.radii.y), 0.5 / edge);
+            return float4(mix(paint, 1.0, lit.y), lit.x);
+        }
         default: return wordmark(at / size, size, paint, time);
     }
 }

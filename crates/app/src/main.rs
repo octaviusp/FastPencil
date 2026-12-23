@@ -1,6 +1,7 @@
 //! FastPencil's window. `fastpencil-app [file.fig]…` opens it; the flags below run parts of it
 //! without a person: `--shot` for the CLI, `--ui` for checks, `--bench` for measurements.
 
+mod away;
 mod bell;
 mod bench;
 mod carry;

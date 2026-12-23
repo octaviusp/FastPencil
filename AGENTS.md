@@ -45,6 +45,7 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | What the person does by hand: things dropped and pasted, and layers moved. A layer in the hand has a pose of its own (`Doc::lift`) and the file is written once, when it is let go |
 | `crates/app/src/play.rs` | GIFs and videos that play while in view, each on a thread of its own |
 | `crates/app/src/work.rs` | The agents on the canvas: marks, the front that uncovers a layer, tags and cursors |
+| `crates/app/src/away.rs` | What tells of work on another page than the one shown, until the person sees it |
 | `crates/app/src/start.rs`, `hero.rs`, `hero.metal` | The start screen, and its pencil and land: compiled when first shown, let go of off that screen, at rest after 2 s |
 | `crates/app/src/home.rs`, `thumbs.rs` | The designs of the start screen, and their pictures, drawn on a thread of their own |
 | `plugin/fastpencil` | Skills. Their commands are checked against `help.txt` |

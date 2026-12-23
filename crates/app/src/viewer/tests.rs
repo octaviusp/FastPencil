@@ -304,6 +304,57 @@ fn a_lead_that_gives_out_areas_takes_the_view_there() {
 }
 
 #[test]
+fn work_on_another_page_is_told_until_it_is_seen() {
+    let path = design("elsewhere");
+    let live = path.with_extension("live");
+    let _ = std::fs::remove_file(&live);
+    let mut viewer = open(&path);
+    viewer.tail = Some(Tail::new(live.clone()));
+    let first = viewer.doc().unwrap().at;
+    change(&path, "new page Lab; new frame Hero in Lab w=400 h=300; new page Kit; new frame Shelf in Kit w=400 h=300; new frame Chip in Shelf w=80 h=40; component Chip; new text Label in Chip text=Hi");
+    viewer.follow();
+    // The person moved the view, so it does not go along.
+    viewer.wheel(10.0, 0.0, false);
+    let says = |viewer: &Viewer| crate::away::away(viewer, viewer.doc().unwrap()).map(|away| (away.says, away.about, away.busy, away.parts));
+    let told = |says: &str, about: &str, busy: bool, parts: bool| Some((says.to_owned(), about.to_owned(), busy, parts));
+    viewer.animate();
+    assert_eq!(says(&viewer), None);
+    tell(&live, State::Designing, &path, None, &[&id(&path, "Hero")]);
+    viewer.follow();
+    assert!(viewer.animate() && viewer.doc().unwrap().at == first);
+    assert_eq!(says(&viewer), told("Working in Lab", "Hero", true, false));
+    // A layer in a component, on a page of its own.
+    tell(&live, State::Designing, &path, None, &[&id(&path, "Label")]);
+    viewer.follow();
+    assert_eq!(says(&viewer), told("Working in Kit", "Chip", true, true));
+    // Done, and nobody saw it: that stays, and nothing moves.
+    tell(&live, State::Done, &path, None, &[]);
+    viewer.follow();
+    viewer.crew[0].touched.clear();
+    viewer.animate();
+    assert_eq!(says(&viewer), told("Done in Kit", "Chip", false, true));
+    assert_eq!(viewer.away.map(|(_, busy)| busy), Some(false));
+    let mut painter = crate::paint::Painter::default();
+    paint(&mut viewer, &mut painter, &crate::paint::Loader::new(|| {}));
+    let there = viewer.hits.iter().find(|(_, action)| matches!(action, Action::Work(_))).expect("a way there").0;
+    click(&mut viewer, (f64::from(there[0]) + 5.0, f64::from(there[1]) + 5.0), 1);
+    assert_eq!((viewer.doc().unwrap().page.name.as_str(), viewer.along), ("Kit", true));
+    // Seen, it is not told again.
+    viewer.animate();
+    viewer.act(Action::Page(first));
+    viewer.animate();
+    assert_eq!((says(&viewer), viewer.away), (None, None));
+    // Whoever says an area is done may be heard of for the first time.
+    tell(&live, State::Done, &path, Some(&id(&path, "Hero")), &[]);
+    viewer.follow();
+    viewer.along = false;
+    viewer.act(Action::Page(first));
+    assert_eq!(says(&viewer), told("Done in Lab", "Hero", false, false));
+    std::fs::remove_file(live).unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn names_the_disk_takes_for_the_same_each_get_a_picture() {
     let path = design("same");
     change(&path, "new page Same; new frame Card in Same w=20 h=20; new frame card in Same x=40 w=20 h=20; new frame CARD in Same x=80 w=20 h=20");

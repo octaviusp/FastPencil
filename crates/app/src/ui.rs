@@ -79,6 +79,7 @@ enum Signal {
     Hatch,
     Seed,
     Wordmark,
+    Trail,
 }
 
 /// How the marks of an agent cover a box.
@@ -196,6 +197,13 @@ impl<A> Ui<'_, A> {
     /// Points set as in a sunflower, `grown` from their middle so far.
     pub fn seed(&mut self, rect: Box4, gap: f32, grown: f32, color: Rgba, runs: bool) {
         self.signal(Signal::Seed, rect, [gap, grown, f32::from(u8::from(runs)), 0.0], [0.0; 2], color, ALL);
+    }
+
+    /// Two lights that run around a box, opposite each other.
+    pub fn trail(&mut self, [x0, y0, x1, y1]: Box4, radius: f32, color: Rgba) {
+        // Their shine goes past its edge.
+        const SHINE: f32 = 9.0;
+        self.signal(Signal::Trail, [x0 - SHINE, y0 - SHINE, x1 + SHINE, y1 + SHINE], [radius, SHINE, 0.0, 0.0], [0.0; 2], color, ALL);
     }
 
     pub fn wordmark(&mut self, rect: Box4, clip: u32) {

@@ -149,7 +149,9 @@ fn choices(viewer: &Viewer, scope: Scope) -> Vec<Choice> {
         if scope != Scope::Components {
             let detail = |at: usize| {
                 let names: Vec<&str> = viewer.crew.iter().filter(|agent| agent.file == doc.path && Some(agent.page) == doc.page_guid(at) && agent.busy()).map(|agent| agent.name.as_str()).collect();
+                let unseen = viewer.elsewhere().any(|agent| agent.unseen && Some(agent.page) == doc.page_guid(at));
                 match names[..] {
+                    [] if unseen => "New work".to_owned(),
                     [] => "Page".to_owned(),
                     [one] => format!("{one} at work"),
                     [one, two] => format!("{one} and {two} at work"),

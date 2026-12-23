@@ -46,7 +46,7 @@ The file is all they share. Agents change it through the CLI, and so does the ap
 
 ## In the window
 
-- **Watch.** White is you, color is an agent. Each has an artist's name, a color, and marks of its own: dots, lines, cells or rings. A layer lands as its agent's marks and turns into the drawing, so you see who draws and how far it is without reading. An edit is drawn layer by layer, even when the agent sent a whole screen at once. **Follow** keeps the work in view, and goes close when one agent works alone. With Reduce Motion on in macOS, nothing moves.
+- **Watch.** White is you, color is an agent. Each has an artist's name, a color, and marks of its own: dots, lines, cells or rings. A layer lands as its agent's marks and turns into the drawing, so you see who draws and how far it is without reading. An edit is drawn layer by layer, even when the agent sent a whole screen at once. **Follow** keeps the work in view, and goes close when one agent works alone. When they work on another page than yours, a line runs around the way there and a note says where, until you go and see. With Reduce Motion on in macOS, nothing moves.
 - **Start.** The start screen shows every design of your workspaces, which are named folders, as it looks now. The one an agent is working on comes first, with a bright edge, who it is and what it does. `↵` goes on with the one in the headline; `⌘N` or **New canvas** makes an empty one, ready for your agent.
 - **Move.** Scroll or pinch, or hold the space bar and drag. `⇧1` fits everything, `⇧2` what you picked.
 - **Find.** `⌘K` searches pages, components, layers and files. Files open in tabs (`⌘1` to `⌘9`).
