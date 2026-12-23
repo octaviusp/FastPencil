@@ -511,6 +511,16 @@ impl Viewer {
         self.glide_to(self.fitted(rect, 4.0));
     }
 
+    /// Leaves a board that plays at once: what comes next is about something else, and alone it
+    /// has no controls to come back with.
+    fn quit(&mut self) {
+        if let Some((_, before)) = self.playing.take() {
+            self.glide = None;
+            self.set_camera(before);
+            self.refresh();
+        }
+    }
+
     fn rest(&mut self) {
         if let Some((_, before)) = self.playing.take() {
             self.glide_to(before);
@@ -639,6 +649,7 @@ impl Viewer {
     }
 
     fn show_tab(&mut self, at: usize) {
+        self.quit();
         self.active = Some(at);
         self.along = true;
         self.glide = None;
@@ -704,6 +715,10 @@ impl Viewer {
         self.refresh();
         if !matches!(action, Action::PaletteRow(_) | Action::Nothing) {
             self.palette = None;
+        }
+        // Of a board that plays only it and the view of it are there to act on.
+        if !matches!(action, Action::Nothing | Action::Play | Action::Rest | Action::ZoomIn | Action::ZoomOut | Action::ZoomFull) {
+            self.quit();
         }
         match action {
             Action::Nothing => {}
@@ -818,6 +833,7 @@ impl Viewer {
 
     fn show_page(&mut self, page: usize) {
         let Some(at) = self.active else { return };
+        self.quit();
         (self.glide, self.hover, self.press) = (None, None, None);
         self.mark_hits.clear();
         if let Err(error) = self.docs[at].show_page(page, &self.gpu) {
@@ -1070,6 +1086,10 @@ impl Viewer {
         }
         told.iter().zip(plans).for_each(|(event, plan)| self.walk(at, event, plan));
         self.settle(at);
+        if active && self.playing.is_some() && self.stage().is_none() {
+            // The board that played is gone.
+            self.quit();
+        }
         if active {
             self.relight();
         }
@@ -1381,6 +1401,9 @@ impl Viewer {
     }
 
     pub fn pinch(&mut self, factor: f64) {
+        if self.palette.is_some() || self.active.is_none() {
+            return;
+        }
         self.glide = None;
         self.let_go();
         let (x, y) = self.mouse;
@@ -1440,6 +1463,18 @@ impl Viewer {
         if hover != self.hover {
             (self.hover, self.stale) = (hover, true);
         }
+    }
+
+    /// The pointer left the window: nothing in it is under it any more.
+    pub fn mouse_left(&mut self) {
+        if self.press.is_none() {
+            self.mouse_moved(-1.0, -1.0);
+        }
+    }
+
+    /// The keyboard went to another program, which hears of the space bar let go.
+    pub fn keys_left(&mut self) {
+        self.space = false;
     }
 
     pub fn mouse_dragged(&mut self, x: f64, y: f64) {
@@ -1508,6 +1543,8 @@ impl Viewer {
                 Key::Up | Key::Down => palette.step(key == Key::Down),
                 Key::Enter => self.choose(),
                 Key::Escape => self.palette = None,
+                // What opens it closes it, and ⌘W closes what is in front.
+                Key::Char('k' | 'K' | 'p' | 'P' | 'f' | 'F' | 'w' | 'W') if mods.command => self.palette = None,
                 Key::Char(_) => return false,
             }
             self.refresh();

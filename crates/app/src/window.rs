@@ -181,6 +181,11 @@ define_class!(
             self.point();
         }
 
+        #[unsafe(method(mouseExited:))]
+        fn mouse_left(&self, _: &NSEvent) {
+            self.with(Viewer::mouse_left);
+        }
+
         #[unsafe(method(scrollWheel:))]
         fn scrolled(&self, event: &NSEvent) {
             let lines = if event.hasPreciseScrollingDeltas() { 1.0 } else { 12.0 };
@@ -213,7 +218,8 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> bool {
             // While something is searched, ⌘C, ⌘V, ⌘Z and ⌘A are the text view's.
-            !self.ivars().typing.get() && mods(event).command && self.pressed(event)
+            let edits = || matches!(key(event), Some(Key::Char('a' | 'c' | 'v' | 'x' | 'z' | 'A' | 'C' | 'V' | 'X' | 'Z')));
+            mods(event).command && !(self.ivars().typing.get() && edits()) && self.pressed(event)
         }
     }
 
@@ -368,6 +374,11 @@ impl View {
         watch(shared);
         view.setLayer(Some(&view.ivars().layer));
         view.setWantsLayer(true);
+        // Only to hear that the pointer left: its moves come by themselves.
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the view is the owner and outlives the area, and `mouseExited:` is defined above.
+        let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(<NSTrackingArea as objc2::AnyThread>::alloc(), CGRect::default(), options, Some(&view), None) };
+        view.addTrackingArea(&area);
         view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::Never);
         view
     }
@@ -677,6 +688,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(applicationDidResignActive:))]
+        fn resigned_active(&self, _: &NSNotification) {
+            if let Some(view) = self.ivars().get() {
+                view.with(Viewer::keys_left);
+            }
+        }
+
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
             let paths: Vec<PathBuf> = urls.iter().filter_map(|url| url.path()).map(|path| PathBuf::from(path.to_string())).collect();
@@ -706,8 +724,13 @@ fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     };
     add("FastPencil", &[("Hide FastPencil", sel!(hide:), "h"), ("Quit FastPencil", sel!(terminate:), "q")]);
     // The search field finds its shortcuts here.
-    add("Edit", &[("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")]);
-    add("Window", &[("Minimize", sel!(performMiniaturize:), "m"), ("Enter Full Screen", sel!(toggleFullScreen:), "f")]);
+    add("Edit", &[("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z"), ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")]);
+    add("Window", &[("Minimize", sel!(performMiniaturize:), "m"), ("Close", sel!(performClose:), "w"), ("Enter Full Screen", sel!(toggleFullScreen:), "f")]);
+    // ⌘F alone searches: this one is the system's ⌃⌘F.
+    let full = bar.itemAtIndex(2).and_then(|window| window.submenu()).and_then(|window| window.itemAtIndex(2));
+    if let Some(full) = full {
+        full.setKeyEquivalentModifierMask(NSEventModifierFlags::Control | NSEventModifierFlags::Command);
+    }
     bar
 }
 

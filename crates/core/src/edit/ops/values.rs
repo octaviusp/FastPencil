@@ -67,12 +67,13 @@ impl Run<'_, '_> {
     pub(super) fn number(&self, key: &str, value: &str) -> Result<(f32, Option<u64>)> {
         if let Some(variable) = self.token(value, VariableType::Float)? {
             let number = match self.resolved(variable) {
-                Some(Literal::Number(number)) => number as f32,
+                Some(Literal::Number(number)) => number.clamp(-f64::from(FARTHEST), f64::from(FARTHEST)) as f32,
                 _ => 0.0,
             };
             return Ok((number, select::parse_id(&variable.id)));
         }
         match value.trim_end_matches("px").parse::<f32>() {
+            Ok(number) if number.is_finite() && number.abs() > FARTHEST => fail(format!("{key}={value} is too large: {FARTHEST} is the most")),
             Ok(number) if number.is_finite() => Ok((number, None)),
             _ => Err(meant::number(key, value)),
         }
@@ -86,6 +87,10 @@ impl Run<'_, '_> {
         }
     }
 }
+
+/// The largest number a layer takes, either way: past it the file's numbers have no fractions of a
+/// pixel left, and what is there is drawn wrong or not at all.
+const FARTHEST: f32 = 1_000_000.0;
 
 /// A number in the range its key takes, whose end is `f32::MAX` where there is none.
 pub(super) fn within(key: &str, value: &str, number: f32, range: std::ops::RangeInclusive<f32>) -> Result<f32> {

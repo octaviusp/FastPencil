@@ -102,7 +102,12 @@ fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
     let shown = viewer.active.map_or(0.0, |at| wants[at]);
     let most = ((room - 72.0 - shown) / (titles.len().max(2) - 1) as f32 - 4.0).clamp(44.0, 220.0);
     let widths: Vec<f32> = wants.into_iter().enumerate().map(|(at, wants)| if viewer.active == Some(at) { wants } else { wants.min(most) }).collect();
-    let total = 36.0 + widths.iter().map(|width| width + 4.0).sum::<f32>() + 32.0;
+    // Of more tabs than there is room for, those around the one shown.
+    let space = w - 124.0 - 36.0 - 32.0 - if viewer.crew.is_empty() { 8.0 } else { 44.0 };
+    let run = around(&widths, viewer.active.unwrap_or(0), space);
+    let (before, after) = (run.start, titles.len() - run.end);
+    let more = [before, after].iter().filter(|count| **count > 0).count() as f32 * MORE;
+    let total = 36.0 + widths[run.clone()].iter().map(|width| width + 4.0).sum::<f32>() + more + 32.0;
     let mut x = ((w - total) / 2.0).max(124.0);
     let middle = bar / 2.0;
     let pill = |ui: &mut Paper, rect: Box4, on: bool| {
@@ -115,7 +120,11 @@ fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
     ui.icon(Icon::Home, (x + 16.0, middle), 14.0, if open { DIM } else { TEXT }, ALL);
     ui.hit(home, Action::Home);
     x += 36.0;
-    for (at, (title, width)) in titles.iter().zip(widths).enumerate() {
+    if before > 0 {
+        others(ui, before, x, middle, Action::Tab(run.start - 1));
+        x += MORE;
+    }
+    for (at, (title, width)) in titles.iter().zip(widths).enumerate().skip(run.start).take(run.len()) {
         let shown = viewer.active == Some(at);
         let rect = [x, middle - 14.0, x + width, middle + 14.0];
         pill(ui, rect, shown);
@@ -141,11 +150,50 @@ fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
         }
         x += width + 4.0;
     }
+    if after > 0 {
+        others(ui, after, x, middle, Action::Tab(run.end));
+        x += MORE;
+    }
     button(ui, Icon::Plus, (x + 14.0, middle), Action::Canvas(None));
     if ui.hovered([x, middle - 14.0, x + 28.0, middle + 14.0]) {
         tip(ui, "New canvas   ⌘N", x + 14.0, middle, w);
     }
     crew(viewer, ui, x + 32.0, w, middle);
+}
+
+/// The room that says how many tabs are not shown on one side takes.
+const MORE: f32 = 36.0;
+
+/// How many tabs there are further on: a click goes to the next of them.
+fn others(ui: &mut Paper, count: usize, x: f32, middle: f32, action: Action) {
+    let rect = [x, middle - 14.0, x + MORE - 4.0, middle + 14.0];
+    if ui.hovered(rect) {
+        ui.fill(rect, INNER, RAISED, ALL);
+    }
+    let text = format!("+{count}");
+    let took = ui.value_width(&text, 11.0).min(MORE - 6.0);
+    ui.value(&text, x + (MORE - 4.0 - took) / 2.0, middle, 11.0, DIM, took + 1.0, ALL);
+    ui.hit(rect, action);
+}
+
+/// The tabs that fit in `space` with the one at `on` among them, all if they do.
+fn around(widths: &[f32], on: usize, space: f32) -> std::ops::Range<usize> {
+    let takes = |run: &std::ops::Range<usize>| widths[run.clone()].iter().map(|width| width + 4.0).sum::<f32>();
+    let all = 0..widths.len();
+    if widths.is_empty() || takes(&all) <= space {
+        return all;
+    }
+    let on = on.min(widths.len() - 1);
+    let mut run = on..on + 1;
+    loop {
+        let (left, right) = (run.start.saturating_sub(1)..run.end, run.start..(run.end + 1).min(widths.len()));
+        // The side with fewer of them grows first, so that the one shown stays in the middle.
+        let sides = if on - run.start < run.end - on { [left, right] } else { [right, left] };
+        match sides.into_iter().find(|wider| *wider != run && takes(wider) + MORE * 2.0 <= space) {
+            Some(wider) => run = wider,
+            None => return run,
+        }
+    }
 }
 
 /// What something in the bar is, under it.
@@ -370,7 +418,9 @@ fn palette(viewer: &Viewer, ui: &mut Paper, w: f32, h: f32) {
     screened(viewer, palette, ui, w, h);
     let [text_x, text_y, text_end, _] = viewer.palette_input();
     let (x, y) = (text_x - 48.0, text_y - 23.0);
-    let rows = palette.shown.len().clamp(1, ROWS);
+    // As many as a low window has room for.
+    let most = (((h - y - 68.0 - 6.0 - 12.0) / 42.0) as usize).clamp(1, ROWS);
+    let rows = palette.shown.len().clamp(1, most);
     let rect = [x, y, x + 580.0, y + 68.0 + rows as f32 * 42.0 - 2.0 + 8.0];
     ui.float(rect);
     ui.hit(rect, Action::Nothing);
@@ -389,7 +439,7 @@ fn palette(viewer: &Viewer, ui: &mut Paper, w: f32, h: f32) {
     if palette.shown.is_empty() {
         ui.text(palette.nothing(), x + 22.0, y + 88.0, 13.5, false, DIM, 536.0, ALL);
     }
-    for (line, (row, choice)) in palette.rows().enumerate() {
+    for (line, (row, choice)) in palette.rows(most).enumerate() {
         let top = y + 68.0 + line as f32 * 42.0;
         let area = [x + 8.0, top, rect[2] - 8.0, top + 40.0];
         let here = row == palette.at;
@@ -403,5 +453,22 @@ fn palette(viewer: &Viewer, ui: &mut Paper, w: f32, h: f32) {
         ui.text(&choice.title, x + 48.0, middle, 13.5, here, ink, 580.0 - 48.0 - took - 38.0, ALL);
         ui.value(&choice.detail, rect[2] - 22.0 - took, middle, 11.0, pale, 201.0, ALL);
         ui.hit(area, Action::PaletteRow(row));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_that_do_not_fit_give_way_around_the_one_shown() {
+        assert_eq!(around(&[], 0, 100.0), 0..0);
+        assert_eq!(around(&[100.0; 3], 1, 400.0), 0..3);
+        for on in 0..20 {
+            let run = around(&[44.0; 20], on, 500.0);
+            assert!(run.contains(&on) && run.len() == 8, "{on}: {run:?}");
+        }
+        // One that is wider than the window is there all the same.
+        assert_eq!(around(&[44.0, 220.0, 44.0], 1, 100.0), 1..2);
     }
 }

@@ -1128,6 +1128,66 @@ fn a_board_plays_alone_and_gives_the_view_back() {
 }
 
 #[test]
+fn a_board_that_plays_is_left_by_whatever_shows_something_else() {
+    let (path, other) = (living("left").0, design("left-other"));
+    type Leave = fn(&mut Viewer, &Path);
+    let ways: [(&str, Leave); 4] = [
+        ("close", |viewer, _| _ = viewer.key(Key::Char('w'), Mods { command: true, ..Mods::default() })),
+        ("home", |viewer, _| viewer.act(Action::Home)),
+        ("open", |viewer, other| viewer.open(other)),
+        ("removed", |viewer, _| {
+            let path = viewer.doc().unwrap().path.clone();
+            change(&path, "rm Board");
+            until(viewer, "left", |viewer| viewer.playing.is_none());
+        }),
+    ];
+    for (name, leave) in ways {
+        let mut viewer = open(&path);
+        let before = viewer.camera();
+        viewer.mouse_moved(320.0, 120.0);
+        viewer.key(Key::Char('p'), Mods::default());
+        assert!(viewer.playing.is_some(), "{name}");
+        leave(&mut viewer, &other);
+        assert!(viewer.playing.is_none(), "{name}");
+        if let Some(at) = viewer.docs.iter().position(|doc| doc.path == path) {
+            viewer.show_tab(at);
+            assert_eq!(viewer.camera(), before, "{name}");
+        }
+    }
+    [path, other].iter().for_each(|path| std::fs::remove_file(path).unwrap());
+}
+
+#[test]
+fn a_search_is_closed_by_its_keys_and_keeps_the_page_still() {
+    let path = design("search-keys");
+    let mut viewer = open(&path);
+    let command = Mods { command: true, ..Mods::default() };
+    for key in ['f', 'k', 'w'] {
+        viewer.key(Key::Char('k'), command);
+        let before = viewer.camera();
+        viewer.pinch(1.5);
+        assert!(viewer.palette.is_some() && viewer.camera() == before);
+        assert!(viewer.key(Key::Char(key), command));
+        assert!(viewer.palette.is_none() && viewer.docs.len() == 1, "{key}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn what_the_pointer_and_the_keyboard_leave_is_let_go() {
+    let (path, mut viewer) = living("gone");
+    viewer.mouse_moved(LIFT.0, LIFT.1);
+    pass(&mut viewer, 160);
+    viewer.mouse_left();
+    pass(&mut viewer, 160);
+    assert!(at_rest(&viewer) && viewer.hover.is_none());
+    viewer.space = true;
+    viewer.keys_left();
+    assert!(!viewer.space);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn an_edit_keeps_what_moves_moving_and_plays_what_it_brings() {
     let (path, mut viewer) = living("arrives");
     viewer.mouse_moved(LIFT.0, LIFT.1);
@@ -1143,4 +1203,138 @@ fn an_edit_keeps_what_moves_moving_and_plays_what_it_brings() {
     pass(&mut viewer, 1200);
     assert!(poses(&viewer)[2].is_flat());
     std::fs::remove_file(path).unwrap();
+}
+
+/// Hands that press anything in any order, at any size, while an agent edits the same files. It
+/// opens and changes what it finds, so it runs only in a home folder made to be thrown away:
+/// `HOME=$(mktemp -d) cargo test -p fastpencil-app hands_that -- --ignored`, with `SEEDS=from-to`.
+#[test]
+#[ignore = "needs a home folder of its own"]
+fn hands_that_press_anything_break_nothing() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap()).canonicalize().unwrap();
+    let thrown = [std::env::temp_dir(), "/tmp".into()].iter().any(|dir| home.starts_with(dir.canonicalize().unwrap()));
+    assert!(thrown && std::env::var_os("XDG_CONFIG_HOME").is_none() && std::env::var_os("FASTPENCIL_HOME").is_none(), "{} is somebody's", home.display());
+    let seeds = std::env::var("SEEDS").unwrap_or_else(|_| "0-4".into());
+    let (from, to) = seeds.split_once('-').unwrap();
+    for seed in from.parse::<u64>().unwrap()..to.parse::<u64>().unwrap() {
+        monkey(seed);
+    }
+}
+
+fn monkey(seed: u64) {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut roll = move |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) as usize % most
+    };
+    let path = design(&format!("monkey-{seed}"));
+    change(&path, "new page Other; new frame Far in Other x=-900 y=40 w=300 h=300 fill=#FF0000 hover=\"y=-4 200ms\" loop=\"rotate=360 2s linear\"");
+    let mut viewer = open(&path);
+    let (mut painter, loader) = (crate::paint::Painter::default(), crate::paint::Loader::new(|| {}));
+    let picture = picture(&format!("monkey-{seed}"), 40, 30);
+    let mut said: Vec<String> = Vec::new();
+    for turn in 0..400 {
+        let (w, h) = (viewer.size.0 as usize, viewer.size.1 as usize);
+        let spot = (roll(w) as f64, roll(h) as f64);
+        let mods = Mods { command: roll(3) == 0, shift: roll(4) == 0, option: roll(6) == 0 };
+        let step = match roll(16) {
+            0..=3 => {
+                let all: Vec<Box4> = viewer.hits.iter().chain(&viewer.mark_hits).map(|(rect, _)| *rect).collect();
+                let [x0, y0, x1, y1] = if all.is_empty() { [0.0; 4] } else { all[roll(all.len())] };
+                let at = (f64::from(x0 + x1) / 2.0, f64::from(y0 + y1) / 2.0);
+                let what = hit(&viewer.hits, at).map(|hit| format!("{:?}", viewer.hits[hit].1));
+                click(&mut viewer, at, 1);
+                format!("press {what:?}")
+            }
+            4 | 5 => {
+                let clicks = 1 + roll(3) as isize;
+                click(&mut viewer, spot, clicks);
+                format!("click {spot:?} {clicks}")
+            }
+            6..=8 => {
+                let keys = ['a', 'c', 'e', 'k', 'n', 'o', 'p', 'v', 'w', 'z', '0', '=', '-', '1', '2', '9', 'h', '/', '!', '@', 'é'];
+                let key = match roll(keys.len() + 6) {
+                    0 | 1 => Key::Escape,
+                    2 => Key::Enter,
+                    3 => Key::Up,
+                    4 => Key::Down,
+                    5 => Key::Char('p'),
+                    at => Key::Char(keys[at - 6]),
+                };
+                viewer.key(key, mods);
+                format!("key {key:?} {mods:?}")
+            }
+            9 => {
+                let words = ["", "but", "zzz", "Other", "a/b", "你好", " ", "page"][roll(8)];
+                viewer.typed(words);
+                format!("type {words}")
+            }
+            10 => {
+                viewer.space = roll(4) == 0;
+                drag(&mut viewer, spot, (roll(w) as f64, roll(h) as f64), mods);
+                viewer.space = false;
+                format!("drag {spot:?}")
+            }
+            11 => {
+                let by = (roll(900) as f64 - 450.0, roll(900) as f64 - 450.0);
+                viewer.wheel(by.0, by.1, mods.command);
+                viewer.pinch([0.2, 0.9, 1.1, 5.0][roll(4)]);
+                format!("wheel {by:?}")
+            }
+            12 => {
+                let (w, h) = [(760.0, 480.0), (900.0, 1300.0), (1440.0, 900.0), (3000.0, 480.0)][roll(4)];
+                viewer.resized(w, h, [1.0, 2.0][roll(2)]);
+                format!("size {w} {h}")
+            }
+            13 => {
+                viewer.mouse_moved(spot.0, spot.1);
+                viewer.mouse_down(spot.0, spot.1, 1, mods);
+                viewer.mouse_dragged(spot.0 + 60.0, spot.1 + 9.0);
+                "a button that stays down".into()
+            }
+            14 => {
+                let script = ["new rect Extra in PAGE x=10 y=10 w=30 h=30", "set Board x=1900", "dup Card x=2900", "new text Say in PAGE text=Hola", "rm Board; new frame Board in PAGE x=2000 y=0 w=200 h=200"][roll(5)];
+                let _turn = fastpencil_core::file::lock(&path).unwrap();
+                let mut design = fastpencil_core::FigFile::open(&path).unwrap();
+                let page = guid_string(design.doc.index.records[design.doc.index.pages[0]].guid);
+                match fastpencil_core::edit::run(&mut design, &script.replace("PAGE", &page)) {
+                    Ok(_) => design.save(&path).unwrap(),
+                    // Hands that drop and copy leave names that more than one layer has.
+                    Err(error) => assert!(error.to_string().contains(" names ") || error.to_string().contains("no layer"), "{error}"),
+                }
+                viewer.follow();
+                format!("edit {script}")
+            }
+            _ => {
+                viewer.dropped(file(&picture), spot.0, spot.1, mods);
+                for _ in 0..20 {
+                    viewer.follow();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                "drop".into()
+            }
+        };
+        said.push(step);
+        viewer.animate();
+        objc2::rc::autoreleasepool(|_| {
+            let target = crate::gpu::texture(&viewer.gpu.device, 760, 480, false, objc2_metal::MTLTextureUsage::RenderTarget, objc2_metal::MTLStorageMode::Private).unwrap();
+            let commands = objc2_metal::MTLCommandQueue::commandBuffer(&*viewer.gpu.queue).unwrap();
+            painter.paint(&mut viewer, &loader, &commands, &target);
+            objc2_metal::MTLCommandBuffer::commit(&*commands);
+        });
+        loader.take(&mut viewer);
+        let told = || format!("seed {seed} turn {turn}: {:#?}", &said[said.len().saturating_sub(8)..]);
+        let camera = viewer.camera();
+        assert!(camera.x.is_finite() && camera.y.is_finite() && (0.01..=256.0).contains(&camera.zoom), "{camera:?} {}", told());
+        assert!(viewer.active.is_none_or(|at| at < viewer.docs.len()), "{}", told());
+        assert!(viewer.playing.is_none() || viewer.stage().is_some(), "plays what is not shown: {}", told());
+        assert!(viewer.doc().is_none_or(|doc| doc.selection.iter().all(|&node| (node as usize) < doc.page.nodes.len())), "{}", told());
+        let out = viewer.hits.iter().find(|([x0, y0, x1, y1], action)| !matches!(action, Action::Open(_) | Action::Canvas(Some(_))) && (*x0 < -1.0 || *y0 < -1.0 || *x1 > viewer.size.0 as f32 + 1.0 || *y1 > viewer.size.1 as f32 + 1.0));
+        assert!(viewer.active.is_none() || out.is_none(), "{out:?} is out of {:?}: {}", viewer.size, told());
+    }
+    for left in [path, picture] {
+        let _ = std::fs::remove_file(left);
+    }
 }

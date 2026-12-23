@@ -12,10 +12,23 @@ fn what_cannot_be_done_says_why() {
         ("mv \"Card\" in \"Card\"", "inside itself"),
         ("use \"Buton\" in \"Card\"", "Button"),
         ("set $9 x=1", "not made yet"),
+        ("set \"Card\" w=1e30", "is too large: 1000000 is the most"),
+        ("set \"Title\" fontSize=1e9", "is too large"),
+        ("set \"Card\" x=-1000001", "is too large"),
         ("set \"Card\" fill=$nope", "nope"),
     ] {
         let error = run(&mut sample(), script).unwrap_err().to_string();
         assert!(error.starts_with("op 1: ") && error.contains(part), "{script}: {error}");
+    }
+}
+
+#[test]
+fn a_page_where_a_layer_goes_is_told_as_one() {
+    let mut file = open_fixture("circle-text");
+    let name = crate::select::outline::Outline::new(&file).pages().next().unwrap().2.to_owned();
+    for script in [format!("dup \"{name}\""), format!("component \"{name}\"")] {
+        let error = run(&mut file, &script).unwrap_err().to_string();
+        assert!(error.contains("is a page: name a layer in it"), "{script}: {error}");
     }
 }
 

@@ -118,10 +118,10 @@ impl Palette {
         self.at = (self.at + if down { 1 } else { count - 1 }) % count;
     }
 
-    /// The rows in view, which follow the chosen one.
-    pub fn rows(&self) -> impl Iterator<Item = (usize, &Choice)> {
-        let first = self.at.saturating_sub(ROWS - 1);
-        self.shown.iter().enumerate().skip(first).take(ROWS).map(|(row, &at)| (row, &self.all[at]))
+    /// The rows in view, `most` at once, which follow the chosen one.
+    pub fn rows(&self, most: usize) -> impl Iterator<Item = (usize, &Choice)> {
+        let first = self.at.saturating_sub(most - 1);
+        self.shown.iter().enumerate().skip(first).take(most).map(|(row, &at)| (row, &self.all[at]))
     }
 
     pub fn chosen(self) -> Option<Action> {

@@ -530,6 +530,10 @@ pub fn new(args: &Args, out: &mut String) -> Result<(), String> {
         _ => return Err("new makes one file: name one workspace".into()),
     };
     let path = if path.extension().is_some_and(|end| end == "fig") { path } else { PathBuf::from(format!("{}.fig", path.display())) };
+    // One that begins with a dot is hidden, from the lists here too.
+    if path.file_name().is_none_or(|name| name.to_string_lossy().starts_with('.')) {
+        return Err("new needs a name: `fastpencil new <file.fig>`".into());
+    }
     workspace::start(&path, args.from.as_deref(), &args.workspaces)?;
     args.tell(State::Designing, &path, None, Vec::new());
     out.push_str(&format!("{}\n", path.display()));
@@ -591,6 +595,14 @@ mod tests {
         };
         assert_eq!(reply(MANY), (MANY, "new       1:39  R39".into()));
         assert_eq!(reply(250), (MANY / 2 + 1, "and 230 more, all done; `fastpencil tree` lists them".into()));
+    }
+
+    #[test]
+    fn a_new_file_needs_a_name_that_shows() {
+        for name in ["", ".fig", ".hidden"] {
+            let args = Args { rest: vec![name.into()], ..Args::default() };
+            assert!(new(&args, &mut String::new()).unwrap_err().starts_with("new needs a name"), "{name:?}");
+        }
     }
 
     #[test]
