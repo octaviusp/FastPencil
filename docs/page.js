@@ -752,6 +752,7 @@ for (const canvas of document.querySelectorAll('canvas[data-shader]')) {
 }
 
 for (const button of document.querySelectorAll('[data-copy]')) {
+  const label = button.textContent
   button.addEventListener('click', async () => {
     let said = 'Copied'
     try {
@@ -761,7 +762,7 @@ for (const button of document.querySelectorAll('[data-copy]')) {
       said = 'Press ⌘C'
     }
     button.textContent = said
-    setTimeout(() => { button.textContent = 'Copy' }, 1600)
+    setTimeout(() => { button.textContent = label }, 1600)
   })
 }
 
