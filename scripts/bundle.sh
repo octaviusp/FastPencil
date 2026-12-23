@@ -10,6 +10,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/Info.plist "$app/Contents/"
 cp "$target/release/fastpencil-app" "$target/release/fastpencil" "$app/Contents/MacOS/"
+# The MIT license asks that its notice, OpenPencil's too, goes with every copy.
+cp LICENSE "$app/Contents/Resources/"
 [[ -f assets/FastPencil.icns ]] && cp assets/FastPencil.icns "$app/Contents/Resources/"
 codesign --force --sign - "$app/Contents/MacOS/fastpencil"
 codesign --force --sign - "$app"
