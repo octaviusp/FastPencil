@@ -128,7 +128,7 @@ impl Run<'_, '_> {
         let pages = self.pages.as_deref().unwrap_or_default();
         let (page, node) = select::find_in(pages, query, self.area).map_err(|error| match self.taken_over(query) {
             Some(told) => told,
-            None if self.page(query).is_some() => crate::Error::Edit(format!("{query} is a page: name a layer in it")),
+            None if error.to_string().starts_with("no layer") && self.page(query).is_some() => crate::Error::Edit(format!("{query} is a page: name a layer in it")),
             None => error,
         })?;
         Ok((Target::of(self.edit.file, &pages[page], node), Some((page, node))))

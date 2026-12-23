@@ -5,7 +5,7 @@ use open_pencil_fig::model::TextAutoResize;
 
 use super::bind::{Binding, member};
 use super::find::Layer;
-use super::values::{picture, positive, style_of, text_data, within};
+use super::values::{FARTHEST, picture, positive, style_of, text_data, within};
 use super::{Made, Run, Word, fail, meant};
 use crate::edit::{Fields, field, transform};
 use crate::kiwi::Val;
@@ -226,8 +226,13 @@ impl Run<'_, '_> {
                 if change.layer.parent_column.is_some() {
                     return fail(format!("{key} is set by the parent's auto layout: change its gap, padding or align"));
                 }
-                let to = self.plain_number(key, value)?;
                 let at = change.moved.translation();
+                // A layer that already lies too far can be moved, there too.
+                let far = at.x.abs().max(at.y.abs()) > FARTHEST.into();
+                let to = match value.parse::<f32>() {
+                    Ok(to) if far && to.is_finite() => to,
+                    _ => self.plain_number(key, value)?,
+                };
                 change.moved = change.moved.with_translation(if key == "x" { Vec2::new(to.into(), at.y) } else { Vec2::new(at.x, to.into()) });
                 change.set("transform", transform(change.moved));
             }

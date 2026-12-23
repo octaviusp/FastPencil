@@ -215,11 +215,24 @@ define_class!(
             }
         }
 
+        /// Undo picked in the menu: of what is typed in a search, else of what the hand did.
+        #[unsafe(method(undo:))]
+        fn undo_picked(&self, _: Option<&AnyObject>) {
+            if !self.ivars().typing.get() {
+                return self.with(|viewer| viewer.act(crate::viewer::Action::Undo));
+            }
+            if let Some(undo) = self.text_view().undoManager().filter(|undo| undo.canUndo()) {
+                undo.undo();
+            }
+        }
+
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> bool {
             // While something is searched, ⌘C, ⌘V, ⌘Z and ⌘A are the text view's.
             let edits = || matches!(key(event), Some(Key::Char('a' | 'c' | 'v' | 'x' | 'z' | 'A' | 'C' | 'V' | 'X' | 'Z')));
-            mods(event).command && !(self.ivars().typing.get() && edits()) && self.pressed(event)
+            // With ⌃ they are the system's, as ⌃⌘F.
+            let control = event.modifierFlags().contains(NSEventModifierFlags::Control);
+            mods(event).command && !control && !(self.ivars().typing.get() && edits()) && self.pressed(event)
         }
     }
 
@@ -561,6 +574,16 @@ impl View {
         })
     }
 
+    /// The text is emptied for every search, and what was typed in the last one cannot be put
+    /// back in it: AppKit throws when it tries.
+    fn forget_typing(&self) {
+        let text = self.text_view();
+        text.breakUndoCoalescing();
+        if let Some(undo) = text.undoManager() {
+            undo.removeAllActions();
+        }
+    }
+
     /// Shows the text view while there is a search, and takes it away after.
     fn sync_text(&self) {
         let (open, field) = {
@@ -572,6 +595,7 @@ impl View {
         }
         let text = self.text_view();
         if !open {
+            self.forget_typing();
             text.removeFromSuperview();
             if let Some(window) = self.window() {
                 window.makeFirstResponder(Some(self));
@@ -582,6 +606,7 @@ impl View {
         let [x0, y0, x1, y1] = field.map(f64::from);
         text.setFrame(CGRect { origin: CGPoint { x: x0, y: y0 }, size: CGSize { width: x1 - x0, height: y1 - y0 } });
         self.addSubview(text);
+        self.forget_typing();
         if let Some(window) = self.window() {
             window.makeFirstResponder(Some(text));
         }

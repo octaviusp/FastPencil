@@ -1158,6 +1158,45 @@ fn a_board_that_plays_is_left_by_whatever_shows_something_else() {
 }
 
 #[test]
+fn a_view_is_given_back_only_to_the_page_it_was_of() {
+    let (path, other) = (design("view-page"), design("view-other"));
+    change(&path, "new page Far; new frame Alone in Far x=50000 y=50000 w=300 h=200 fill=#FF0000");
+    let mut viewer = open(&path);
+    let far = viewer.doc().unwrap().cameras.len() - 1;
+    viewer.show_page(far);
+    viewer.set_camera(Camera { x: -49_000.0, y: -49_000.0, zoom: 1.0 });
+    viewer.act(Action::Play);
+    assert!(viewer.playing.is_some());
+    change(&path, "rm Far");
+    until(&mut viewer, "left", |viewer| viewer.playing.is_none());
+    assert_eq!(viewer.camera(), Camera { x: 300.0 - 2000.0, y: 100.0, zoom: 1.0 });
+    // The way back from a board is not walked over the design next to it.
+    viewer.open(&other);
+    let mine = viewer.camera();
+    viewer.show_tab(0);
+    viewer.act(Action::Play);
+    viewer.act(Action::Rest);
+    assert!(viewer.glide.is_some());
+    viewer.key(Key::Char('w'), Mods { command: true, ..Mods::default() });
+    pass(&mut viewer, 260);
+    assert_eq!((viewer.docs.len(), viewer.camera()), (1, mine));
+    [path, other].iter().for_each(|path| std::fs::remove_file(path).unwrap());
+}
+
+#[test]
+fn what_is_held_over_a_board_that_plays_shows_the_page_it_goes_on() {
+    let path = design("held-play");
+    let picture = picture("held-play", 40, 30);
+    let mut viewer = open(&path);
+    viewer.act(Action::Play);
+    viewer.held(file(&picture), 1200.0, 700.0, Mods::default());
+    assert!(viewer.playing.is_none() && !viewer.carries.is_empty());
+    viewer.dropped(Vec::new(), 1200.0, 700.0, Mods::default());
+    assert!(viewer.toast.as_ref().is_some_and(|toast| format!("{toast:?}").contains("Nothing to place")));
+    [path, picture].iter().for_each(|path| std::fs::remove_file(path).unwrap());
+}
+
+#[test]
 fn a_search_is_closed_by_its_keys_and_keeps_the_page_still() {
     let path = design("search-keys");
     let mut viewer = open(&path);

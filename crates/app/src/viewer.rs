@@ -124,6 +124,14 @@ struct Press {
     kept: Option<Vec<Target>>,
 }
 
+/// The board that plays alone, the page it is on, and the view to give back after.
+#[derive(Clone, Copy)]
+pub struct Playing {
+    pub board: u64,
+    pub page: u64,
+    pub before: Camera,
+}
+
 pub struct Viewer {
     pub gpu: Gpu,
     pub docs: Vec<Doc>,
@@ -200,7 +208,7 @@ pub struct Viewer {
     pub began: Instant,
     press: Option<Press>,
     /// The board that plays, and the view before it did.
-    pub playing: Option<(u64, Camera)>,
+    pub playing: Option<Playing>,
     /// Something on the page goes on by itself.
     alive: bool,
     glide: Option<(Camera, Camera, Instant, Duration)>,
@@ -475,8 +483,7 @@ impl Viewer {
 
     /// The board that plays, on the page as it is now.
     pub fn stage(&self) -> Option<u32> {
-        let (board, _) = self.playing.as_ref()?;
-        self.doc()?.place(*board)
+        self.doc()?.place(self.playing.as_ref()?.board)
     }
 
     /// Whether the way out of a board that plays is told: for a while after the hand moved.
@@ -501,8 +508,8 @@ impl Viewer {
         };
         let Some(board) = self.stage().or(doc.selection.first().copied().map(boards)).or(self.hover.map(boards)).or_else(near) else { return self.say("There is nothing to play yet") };
         let (guid, rect) = (doc.page.nodes[board as usize].guid, bounds(&doc.page, board));
-        let before = self.playing.map_or(self.camera(), |(_, before)| before);
-        self.playing = Some((guid, before));
+        let (page, before) = (doc.page.guid, self.playing.map_or(self.camera(), |playing| playing.before));
+        self.playing = Some(Playing { board: guid, page, before });
         (self.along, self.hover, self.hand) = (false, None, Instant::now());
         if let Some(doc) = self.doc_mut() {
             doc.selection.clear();
@@ -514,15 +521,18 @@ impl Viewer {
     /// Leaves a board that plays at once: what comes next is about something else, and alone it
     /// has no controls to come back with.
     fn quit(&mut self) {
-        if let Some((_, before)) = self.playing.take() {
+        if let Some(Playing { page, before, .. }) = self.playing.take() {
             self.glide = None;
-            self.set_camera(before);
+            // When its page was removed another one is shown, with a view of its own.
+            if self.doc().is_some_and(|doc| doc.page.guid == page) {
+                self.set_camera(before);
+            }
             self.refresh();
         }
     }
 
     fn rest(&mut self) {
-        if let Some((_, before)) = self.playing.take() {
+        if let Some(Playing { before, .. }) = self.playing.take() {
             self.glide_to(before);
         }
     }
@@ -745,7 +755,11 @@ impl Viewer {
             }
             Action::Layer(node) => self.select(Some(node)),
             Action::Reveal(guid) => self.reveal(guid),
-            Action::Find(scope) => self.palette = Some(Palette::new(self, scope)),
+            Action::Find(scope) => {
+                // The search hears the space bar let go, not the page.
+                self.space = false;
+                self.palette = Some(Palette::new(self, scope));
+            }
             Action::PaletteRow(row) => {
                 if let Some(palette) = &mut self.palette {
                     palette.at = row;
@@ -823,6 +837,10 @@ impl Viewer {
     fn close(&mut self, at: usize) {
         self.closed.push(self.docs.remove(at).path);
         self.hover = None;
+        if self.active == Some(at) {
+            // It was on its way over the design that goes, not over the one shown next.
+            self.glide = None;
+        }
         self.active = match self.active {
             _ if self.docs.is_empty() => None,
             Some(active) if active > at || active == self.docs.len() => Some(active - 1),

@@ -33,6 +33,30 @@ fn a_page_where_a_layer_goes_is_told_as_one() {
 }
 
 #[test]
+fn a_name_that_layers_share_lists_them_though_a_page_has_it_too() {
+    let mut file = open_fixture("circle-text");
+    let name = crate::select::outline::Outline::new(&file).pages().next().unwrap().2.to_owned();
+    run(&mut file, &format!("new frame \"{name}\" in \"{name}\"; new frame \"{name}\" in 0:1")).unwrap();
+    let error = run(&mut file, &format!("dup \"{name}\"")).unwrap_err().to_string();
+    assert!(error.contains("names 2 layers"), "{error}");
+}
+
+#[test]
+fn what_already_lies_too_far_can_be_moved_and_a_pill_is_round() {
+    let mut file = sample();
+    let page = page_id(&file);
+    let made = run(&mut file, &format!("new frame Far in {page} x=1000000 y=0 w=100 h=100 radius=9999999; dup $1 name=Dot")).unwrap();
+    let dot = crate::select::parse_id(&made[1].id).unwrap();
+    let across = |file: &mut FigFile| crate::edit::position(file, dot).unwrap().0;
+    assert!(across(&mut file) > 1_000_000.0);
+    run(&mut file, "set Dot x=2000010").unwrap();
+    assert_eq!(across(&mut file), 2_000_010.0);
+    assert!(run(&mut file, "set Far x=2000010").is_err());
+    run(&mut file, "token big 5000000").unwrap();
+    assert!(run(&mut file, "set Far w=$big").unwrap_err().to_string().contains("is too large"));
+}
+
+#[test]
 fn only_layers_can_be_edited() {
     let mut file = open_fixture("circle-text");
     for script in ["rm 0:0", "set 0:0 name=X", "dup 0:0", "rm 0:1"] {

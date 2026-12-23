@@ -531,8 +531,10 @@ pub fn new(args: &Args, out: &mut String) -> Result<(), String> {
     };
     let path = if path.extension().is_some_and(|end| end == "fig") { path } else { PathBuf::from(format!("{}.fig", path.display())) };
     // One that begins with a dot is hidden, from the lists here too.
-    if path.file_name().is_none_or(|name| name.to_string_lossy().starts_with('.')) {
-        return Err("new needs a name: `fastpencil new <file.fig>`".into());
+    match path.file_name().map(|name| name.to_string_lossy()) {
+        Some(name) if !name.starts_with('.') => {}
+        Some(name) if name != ".fig" && name != ".fig.fig" => return Err(format!("{name} would be hidden: write a name that does not begin with a dot")),
+        _ => return Err("new needs a name: `fastpencil new <file.fig>`".into()),
     }
     workspace::start(&path, args.from.as_deref(), &args.workspaces)?;
     args.tell(State::Designing, &path, None, Vec::new());
@@ -599,9 +601,9 @@ mod tests {
 
     #[test]
     fn a_new_file_needs_a_name_that_shows() {
-        for name in ["", ".fig", ".hidden"] {
+        for (name, told) in [("", "new needs a name"), (".fig", "new needs a name"), (".hidden", ".hidden.fig would be hidden")] {
             let args = Args { rest: vec![name.into()], ..Args::default() };
-            assert!(new(&args, &mut String::new()).unwrap_err().starts_with("new needs a name"), "{name:?}");
+            assert!(new(&args, &mut String::new()).unwrap_err().starts_with(told), "{name:?}");
         }
     }
 

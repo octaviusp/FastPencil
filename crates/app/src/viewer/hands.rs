@@ -33,6 +33,8 @@ fn is_design(path: &Path) -> bool {
 impl Viewer {
     /// Something is held over the window: whether it can be let go there.
     pub fn held(&mut self, items: Vec<Item>, x: f64, y: f64, mods: Mods) -> bool {
+        // It goes on the page, which a board that plays covers.
+        self.quit();
         self.mouse = (x, y);
         let pointer = Point::new(x, y);
         if let Some(at) = self.carries.iter().position(|carry| carry.phase == Phase::Held) {
@@ -73,6 +75,9 @@ impl Viewer {
     /// Lets go of what is held: designs open, the rest goes on the canvas.
     pub fn dropped(&mut self, items: Vec<Item>, x: f64, y: f64, mods: Mods) {
         self.held(items.clone(), x, y, mods);
+        if items.is_empty() {
+            return self.fail("Nothing to place: drop a picture, a video or a .fig file");
+        }
         let paths = |item: &Item| if let [Source::File(path), ..] = &item[..] { Some(path.clone()) } else { None };
         let designs: Vec<PathBuf> = items.iter().filter_map(paths).filter(|path| is_design(path)).collect();
         if !designs.is_empty() {
