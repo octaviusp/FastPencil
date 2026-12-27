@@ -125,3 +125,5 @@ fastpencil -f app.fig shot "Settings · 320" -o /tmp/narrow.png
 ```
 
 The narrow copy is the stress test: children with fixed widths will overflow it. Give them `w=fill`, and text that should wrap too. Min and max widths are stock OpenPencil (`set_layout_child`).
+
+Before judging a layout, measure it: `python3 -I measure.py app.fig "Settings"`, with the full path of [measure.py](../fastpencil/measure.py), lists columns, rows, gaps and insets that nearly agree. Then ask of each gap what it joins, and of each vertical line which role stands on it: edge, icon slot, label, child, number. [The four passes](../fastpencil/craft.md) say in which order to fix what you find.

@@ -195,3 +195,5 @@ fastpencil -f app.fig shot "Checkout" -o /tmp/checkout.png --scale 2
 ```
 
 A repeated defect usually belongs to a component: report it once, against the component. Hovers, presses and entrances can be seen (`shot` with `--hover` or `--film 8`). Keyboard, semantics, reduced motion and reflow cannot be verified on a canvas, so mark them **Not verified** and never `Approve` on their behalf. Review is read-only: no `edit` unless the user asks for fixes.
+
+For evidence in numbers, run [measure.py](../fastpencil/measure.py) on each frame: it changes nothing. A line of it is a candidate, not a finding; one that is an optical correction goes under **Considered but Rejected**. When the person asks to apply the fixes, follow the order of [the four passes](../fastpencil/craft.md).

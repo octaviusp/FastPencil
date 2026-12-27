@@ -73,11 +73,26 @@ END
 - What the reply adds after the layers (cut text, faint text, one screen over another) is wrong on the page: fix it now. `fastpencil lint` looks at the whole file.
 - `@1` is the first layer or page made by `new`, `use` or `dup` in that call. Names work at once and are safer; in later calls use the ids printed.
 - A node is an id (`12:34`), a name or a path (`Home/Title`); `use` takes a page and a name too (`Components/Button`). Inside a copy go through it: `12:34/Label`.
-- Lay out with `layout gap padding align justify` and `w`/`h` as `hug` or `fill`. Only a page's own frames take `x` and `y`: keep them apart. `h=fill` in a parent with `h=hug` has no room: give one a size.
+- Lay out with `layout gap padding align justify` and `w`/`h` as `hug` or `fill`. Only a page's own frames take `x` and `y`: keep them apart. `h=fill` in a parent with `h=hug` has no room: give one a size. `layout=` on a frame that had none makes it hug: say its `w` and `h` again in the same op. `justify=between` spreads.
 - `fastpencil fonts <name>` before choosing a family: one that is not here is drawn as Inter.
 - Pages: `new page "<name>"`, `mv "<page>" at=0`, `set "<page>" name="<new name>"`, `rm "<page>"`, which deletes all in it.
 - There is no undo. Before deleting or changing much, `cp` the file outside the workspace.
 - **Open the picture.** Look for clipped text, spacing, alignment, contrast and a long name. `shot "Screens" -o page.png` draws a page. `--bg '#FFFFFF'` goes behind a kit, so dark text can be read.
+
+## Refine every screen
+
+A first draft is made of defaults. Before a screen is `done`, take it through four passes, in this order, since each rests on the one before:
+
+1. **Space.** Nothing touches or leaves what holds it. Each gap has a reason: the nearer the relation, the smaller. Rows of one kind have one pitch.
+2. **Surface.** Corners, grounds, lines and shadows say what holds what, and no more than that.
+3. **Rails.** Icons in slots of one width; labels, children and numbers each on a line of their own; twins agree row by row.
+4. **Meaning.** One thing wins in each region, the rest goes quiet, and words are the reader's.
+
+```bash
+python3 -I measure.py shop/shop.fig "Home"    # beside this page: give its full path. What nearly lines up, and does not
+```
+
+Two values almost equal are an accident: make them equal, or clearly different. Keep every figure, state and name, and tell the person what you took out. How each pass is done, and what gives a default away: [craft.md](craft.md). Read it when you design or improve a screen. For one small edit, check only what it touched.
 
 ## Effects and motion
 
@@ -191,4 +206,4 @@ Name the screens too: what their copies vary becomes props. Effects, motion and 
 
 **Specialists** check the work, they do not style it: their numbers are defaults, and a deliberate choice that works wins. When the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
 
-**Close out:** `lint`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.
+**Close out:** `lint`, `measure.py`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.

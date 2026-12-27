@@ -7,6 +7,7 @@ blocks run in order in one folder, as written, with a list of workspaces of thei
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import struct
@@ -22,6 +23,13 @@ BLOCK = re.compile(r"```(?:bash|sh)\n(.*?)```", re.S)
 def apart(folder: str) -> dict:
     """What is made here is told to nobody: a viewer that is open would show it in a tab."""
     return {**os.environ, "XDG_CONFIG_HOME": f"{folder}/.config"}
+
+
+def measure(cli: str, folder: str) -> None:
+    """The file the examples call "beside this page", which finds the CLI that is tried by its name."""
+    shutil.copy(ROOT / "skills/fastpencil/measure.py", folder)
+    (Path(folder) / "bin").mkdir()
+    (Path(folder) / "bin/fastpencil").symlink_to(cli)
 
 
 # Highlighting is the person's, in the viewer: the walk finds three cards already highlighted.
@@ -49,7 +57,7 @@ def picture(folder: str) -> str:
 def run(cli: str, script: str, folder: str) -> subprocess.CompletedProcess:
     script = re.sub(r'src="[^"]*"', f'src="{picture(folder)}"', script.replace("/tmp/", f"{folder}/"))
     # `open` would put a window in front of whoever is at this Mac: only its file is looked at.
-    script = f'set -e\nfastpencil() {{ if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
+    script = f'set -e\nPATH="{folder}/bin:$PATH"\nfastpencil() {{ if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
     return subprocess.run(["bash", "-c", script], cwd=folder, env=apart(folder), capture_output=True, text=True, timeout=60)
 
 
@@ -77,6 +85,7 @@ def main() -> int:
         if skill in WALKS:
             with tempfile.TemporaryDirectory() as folder:
                 highlight(cli, folder)
+                measure(cli, folder)
                 told(skill, "\n".join(blocks), folder)
             continue
         for block in blocks:

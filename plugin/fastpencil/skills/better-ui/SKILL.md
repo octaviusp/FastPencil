@@ -153,3 +153,5 @@ fastpencil -f app.fig shot "Card" -o /tmp/hover.png --hover "Card" --film 6
 ```
 
 Fix the main component, not an instance. Render at `--scale 2` to judge concentric corners and optical centering. The film shows the timing and the end state. Interruption and reduced motion are checked in the browser, in the code that `export` writes.
+
+Polish comes after structure. If gaps and columns are still off, fix them first, in the order of [the four passes](../fastpencil/craft.md): a shadow or a radius on a crooked layout has to be done again. [measure.py](../fastpencil/measure.py) lists the nested corners that do not share a center.
