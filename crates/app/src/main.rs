@@ -1,6 +1,7 @@
 //! FastPencil's window. `fastpencil-app [file.fig]…` opens it; the flags below run parts of it
 //! without a person: `--shot` for the CLI, `--ui` for checks, `--bench` for measurements.
 
+mod agent;
 mod away;
 mod bell;
 mod bench;
@@ -13,8 +14,8 @@ mod home;
 mod icons;
 mod images;
 mod intake;
-mod life;
 mod motion;
+mod online;
 mod over;
 mod paint;
 mod palette;
@@ -26,6 +27,7 @@ mod shot;
 mod stage;
 mod start;
 mod thumbs;
+mod variants;
 mod ui;
 mod viewer;
 mod window;

@@ -1,0 +1,108 @@
+{"type": "system", "subtype": "init", "session_id": "9e2c3518-7e0e-4d66-a3b8-592f9b531e12"}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 50}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "thinking", "thinking": ""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_015R4bvVXYhnQtbzKgLujNYH", "name": "ToolSearch"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"todo list task create update"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_015R4bvVXYhnQtbzKgLujNYH", "name": "ToolSearch", "input": {"query": "todo list task create update"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null}
+{"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_015R4bvVXYhnQtbzKgLujNYH", "is_error": null}]}}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 50}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "thinking", "thinking": ""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_01UrTcmGdq1PjtWuc1aZHbqb", "name": "ToolSearch"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"select:TodoWrite"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ",TaskCreate,"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "TaskUpdate"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_01UrTcmGdq1PjtWuc1aZHbqb", "name": "ToolSearch", "input": {"query": "select:TodoWrite,TaskCreate,TaskUpdate"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null}
+{"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01UrTcmGdq1PjtWuc1aZHbqb", "is_error": null}]}}
+{"type": "user", "parent_tool_use_id": null, "message": {"content": []}}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 50}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "thinking", "thinking": ""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_01ENM4kbFzmna4c1mxWu4JV2", "name": "ToolSearch"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"query\": \"tod"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "o"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ", \"max_results\": 10"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "}"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_01ENM4kbFzmna4c1mxWu4JV2", "name": "ToolSearch", "input": {"query": "todo", "max_results": 10}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null}
+{"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01ENM4kbFzmna4c1mxWu4JV2", "is_error": null}]}}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 50}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "thinking", "thinking": ""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "No"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " tod"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "o or task tool is lo"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "aded in this session. The only"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " \""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "todo\" mat"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ches are Microsoft To"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " Do connectors"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": ", which would write to"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " the user's account,"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " so I'm not"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " using them. I'"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ll track the two items"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " in my reply inst"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ead.\n\nTod"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "o list:\n1"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": ". Run `ech"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "o hi`"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "\n2. Report the A"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "GENTS.md magic"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " word"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "No todo or task tool is loaded in this session. The only \"todo\" matches are Microsoft To Do connectors, which would write to the user's account, so I'm not using them. I'll track the two items in my reply instead.\n\nTodo list:\n1. Run `echo hi`\n2. Report the AGENTS.md magic word"}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_01FnVHGht4FEBPieJUr78CnK", "name": "Bash"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": ""}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\": \"echo hi"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\", \"description\": \"Print hi"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_01FnVHGht4FEBPieJUr78CnK", "name": "Bash", "input": {"command": "echo hi", "description": "Print hi"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 2}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null}
+{"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01FnVHGht4FEBPieJUr78CnK", "is_error": false}]}}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Both items are done: `"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "echo hi` print"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ed `hi`, and the"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " magic word in"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " AGENTS.md is"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " **x1000**."}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "\n\nTodo list (no todo t"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ool was available, so this"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " is tracked here):\n-"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " [x] Run `echo"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " hi`\n- [x]"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " Give"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " the AGENTS.md"}}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " magic word"}}, "parent_tool_use_id": null}
+{"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "Both items are done: `echo hi` printed `hi`, and the magic word in AGENTS.md is **x1000**.\n\nTodo list (no todo tool was available, so this is tracked here):\n- [x] Run `echo hi`\n- [x] Give the AGENTS.md magic word"}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Both items are done: `echo hi` printed `hi`, and the magic word in AGENTS.md is **x1000**.\n\nTodo list (no todo tool was available, so this is tracked here):\n- [x] Run `echo hi`\n- [x] Give the AGENTS.md magic word"}

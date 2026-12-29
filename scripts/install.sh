@@ -2,6 +2,7 @@
 # Builds FastPencil and installs the app, the `fastpencil` command and the skills, for this user only.
 #
 #   scripts/install.sh               install, or update after `git pull`
+#   scripts/install.sh --no-skills   without the skills, for whoever has them from a plugin marketplace
 #   scripts/install.sh --uninstall   remove only what this script made
 #
 # FASTPENCIL_APPS is the folder for FastPencil.app (default ~/Applications). The skills are links
@@ -54,6 +55,16 @@ link() { # <target> <link>
   ln -sfn "$1" "$2"
 }
 
+# Takes away the links to the skills that this script made.
+unlink_skills() { # <folder it was built from>...
+  for made; do
+    set -- "$@" "$made/plugin/fastpencil" "$made/plugin/fastpencil/skills/fastpencil"
+    shift
+  done
+  unlink_ours "$claude_skill" "$@"
+  unlink_ours "$agents_skill" "$@"
+}
+
 unlink_ours() { # <link> <target>...
   path=$1
   shift
@@ -73,11 +84,7 @@ uninstall() {
   [ ! -f "$app/$mark" ] || from=$(cat "$app/$mark")
   say "Uninstalling FastPencil"
   unlink_ours "$command" "$app/$cli"
-  for made in "$root" "$from"; do
-    set -- "$@" "$made/plugin/fastpencil" "$made/plugin/fastpencil/skills/fastpencil"
-  done
-  unlink_ours "$claude_skill" "$@"
-  unlink_ours "$agents_skill" "$@"
+  unlink_skills "$root" "$from"
   if [ -f "$app/$mark" ]; then
     rm -rf "$app"
     say "  removed    $app"
@@ -109,7 +116,9 @@ check_system() {
 
 check_places() {
   ! there "$app" || [ -f "$app/$mark" ] || fail "$app is there and this script did not make it. Move it away, or set FASTPENCIL_APPS to another folder. Nothing was changed."
-  for path in "$command" "$claude_skill" "$agents_skill"; do
+  set -- "$command"
+  [ "$skills" = no ] || set -- "$@" "$claude_skill" "$agents_skill"
+  for path; do
     ! there "$path" || ours "$path" || fail "$path is there and is not a link to FastPencil. Move it away and run this again. Nothing was changed."
   done
 }
@@ -147,15 +156,7 @@ install() {
   say "Installed FastPencil"
   say "  $did  $app"
   link "$app/$cli" "$command"
-  mkdir -p "$(dirname "$agents_skill")"
-  if [ ! -d "$claude" ]; then
-    say "  skipped    skills for Claude Code (there is no $claude)"
-  elif mkdir -p "$claude/skills" && [ "$claude/skills" -ef "$HOME/.agents/skills" ]; then
-    say "  shared     $claude/skills is ~/.agents/skills: one link serves both"
-  else
-    link "$root/plugin/fastpencil" "$claude_skill"
-  fi
-  link "$root/plugin/fastpencil/skills/fastpencil" "$agents_skill"
+  if [ "$skills" = no ]; then unlink_skills "$root"; else link_skills; fi
   say ""
   found=$(command -v fastpencil || true)
   if [ -z "$found" ]; then
@@ -165,12 +166,26 @@ install() {
   elif ! [ "$found" -ef "$command" ]; then
     say "WARNING: another fastpencil comes first on PATH: $found"
   fi
-  say "Keep $root: the skills are links into it."
+  say "Keep $root: updates are built from it$([ "$skills" = no ] || echo ", and the skills are links into it")."
   say "Next: fastpencil help, then /fastpencil in a new session of Claude Code, or \$fastpencil in Codex."
 }
 
+link_skills() {
+  mkdir -p "$(dirname "$agents_skill")"
+  if [ ! -d "$claude" ]; then
+    say "  skipped    skills for Claude Code (there is no $claude)"
+  elif mkdir -p "$claude/skills" && [ "$claude/skills" -ef "$HOME/.agents/skills" ]; then
+    say "  shared     $claude/skills is ~/.agents/skills: one link serves both"
+  else
+    link "$root/plugin/fastpencil" "$claude_skill"
+  fi
+  link "$root/plugin/fastpencil/skills/fastpencil" "$agents_skill"
+}
+
+skills=yes
 case ${1:-} in
   "") install ;;
+  --no-skills) skills=no; install ;;
   --uninstall) shift; uninstall ;;
-  *) fail "usage: scripts/install.sh [--uninstall]" ;;
+  *) fail "usage: scripts/install.sh [--no-skills | --uninstall]" ;;
 esac

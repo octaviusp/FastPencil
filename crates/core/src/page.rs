@@ -13,6 +13,7 @@ use open_pencil_scene_graph::Variables;
 use open_pencil_scene_graph::bindings::{self, Target};
 
 use crate::acts::{self, Acts, KEPT};
+use crate::variants::{self, Mark};
 use crate::file::FigFile;
 use crate::shader::Shader;
 use crate::{Result, path};
@@ -363,6 +364,8 @@ pub struct Node {
     pub vars: Vec<(&'static str, Arc<str>)>,
     /// The mode of the variables it sets for itself and what is in it.
     pub mode: Option<String>,
+    /// Which version of something it is, where there are several.
+    pub variant: Option<Box<Mark>>,
 }
 
 impl Node {
@@ -1097,6 +1100,7 @@ pub fn build(file: &FigFile, variables: &Variables, at: usize) -> Result<Page> {
             component: if kind == Kind::Instance { place.expands } else { NO_GUID },
             vars,
             mode: mode(&record, variables),
+            variant: kept(&record, variants::KEY).and_then(Mark::read).map(Box::new),
         };
         page.nodes.push(node);
     }

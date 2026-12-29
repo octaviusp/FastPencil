@@ -14,6 +14,7 @@ LOOK
   k  tokens [query]              variables with every mode
        --css                     as a sheet of CSS custom properties, a block for each mode
        --tailwind                as the style sheet of a Tailwind 4 app: the same and its @theme
+  v  variants [query]            the versions there are of a layer, and which one is shown (*)
   g  shaders [name]              the shaders there are, or the program of one, and how to write your own
   y  fonts [query]               font families installed here; another one is drawn as Inter
   l  lint [node or page]         what a person would see is wrong: cut or faint text, layers out of
@@ -56,11 +57,36 @@ TOGETHER
 
 MANAGE
   w  ws                          list workspaces
-     ws new <name> [dir]         make a folder with a first design in it, and name it
+     ws new <name> [dir]         make a folder with a first design in it, and name it. AGENTS.md there
+                                 is for what agents learn of the project
        --from <file>             the design is a copy of that one
      ws add [name] [dir]         name a folder of .fig files; alone, this one
      ws rm <name>                forget it (files stay)
   o  open [file.fig]...          show files in the viewer, which follows every edit
+
+ONLINE
+  All of it is optional, and for a server of your own: with none, designs stay on this Mac.
+  setup ["<name>" [https://…]]   once on a Mac: the name others see on what is sent from here. After
+                                 that it says so at once, and brings what is new online
+     setup rename "<name>"       another name from here on
+  sync                           every workspace online is here too. What was changed here stays
+  login <address>                the FastPencil server to send to; asks for the key, or reads it from
+                                 a pipe. Whoever runs the server gives one
+  push                           send all that was changed here and print the addresses; with -f or
+                                 -w, those designs, new ones too. What others changed meanwhile is
+                                 brought together with it. Where both changed the same it stops,
+                                 says what each did, and changes nothing until you decide:
+       --mine <ids>              these layers stay as they are here: 1:606,1:610 or all
+       --theirs <ids>            these go as they are online
+  pull [design] [new.fig]        a design from there into a file, by its name or address; alone,
+                                 with -f, what others changed into the file you have
+  live [on|off]                  from here on each edit goes up as it is made, with no push
+  share [off]                    a link to look at it with no key, or end every link there is
+  online                         the designs there, and how the files here stand against them
+  keys                           for its admins: who may come in
+     keys new <name> [role]      a key, shown once: view, edit (the default) or admin
+     keys rm <id>                it opens nothing any more
+  logout [address]               forget the key; designs stay, here and there
 
 EDIT OPS
   set <node> key=value ...                     change properties
@@ -72,6 +98,11 @@ EDIT OPS
   mv <node> in <node> [at=<n>]                 reparent, or reorder among siblings
   mv "<page>" at=<n>                           reorder the pages, from 0
   dup <node> key=value ...                     duplicate
+  vary <node> "<variant>" key=value ...        another version of a layer, in its place and shown instead:
+        title="..."    what the versions are of; its name when not said
+        note="..."     a few words beside this one, as "Recommended"
+        now="..."      what the first is called (default Now). The person switches in the viewer: V
+  pick <node> "<variant>"                      show that one; rm deletes one, and set changes it
   component <node>                             turn a frame into a component; its instances follow it
   token "<name>" <value> <mode>=<value> ...    make a variable or change it; all bound to it follow
         value: #RRGGBB, a number or $other     the first mode is Light, others are made as named
@@ -117,7 +148,7 @@ EDIT OPS
 NODES
   A node is an id (12:34), a name ("Button"), or a path ("Inicio/Header/Title").
   A page's name works wherever a node goes: new frame "Card" in "Page 1".
-  In edit, @1 is the first layer or page made by new, use or dup in that call, @2 the second; set
+  In edit, @1 is the first layer or page made by new, use, dup or vary in that call, @2 the second; set
   and the other ops do not count. @1/Label is the layer Label inside it. A layer whose own name is
   @1 goes in quotes: "@1". $1 is the same as @1.
   With --highlight, * is each highlighted layer, *2 the second, */Label the layer Label in each.

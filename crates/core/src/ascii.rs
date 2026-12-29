@@ -358,6 +358,7 @@ pub fn properties(node: &Node) -> Vec<(&'static str, String)> {
         rows.push(("blend", node.blend.css().into()));
     }
     rows.extend(node.said.iter().map(|(key, text)| (*key, text.clone())));
+    rows.extend(node.variant.iter().map(|mark| ("variant", format!("{} of {}", mark.option, mark.title))));
     if let Some(stroke) = &node.stroke {
         let line = format!("{}  {}px {:?}", paint_list(node, &stroke.paints, "stroke"), n(stroke.weights[0]), stroke.align);
         rows.push(("stroke", line.to_lowercase()));

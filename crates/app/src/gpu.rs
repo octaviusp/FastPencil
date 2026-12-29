@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 
 use fastpencil_core::rig::Pose;
-use fastpencil_core::scene::{Clip, Cut, EMOJI, Prim, Scene, What};
+use fastpencil_core::scene::{Clip, Cut, EMOJI, Prim, Scene, What, placed};
 use fastpencil_core::shader::Uses;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -370,20 +370,6 @@ impl Gpu {
             encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, count);
         }
     }
-}
-
-/// What the primitives of a cut cover, on the page as drawn.
-fn placed(scene: &Scene, cut: &Cut) -> [f32; 4] {
-    if let What::Layer(layer) = &cut.what {
-        return layer.rect;
-    }
-    let boxes = scene.prims[cut.prims.start as usize..cut.prims.end as usize].iter().map(|prim| {
-        let ([a, b, c, d], [x, y]) = (prim.matrix, prim.offset);
-        let rect = kurbo::Rect::new(prim.rect[0].into(), prim.rect[1].into(), prim.rect[2].into(), prim.rect[3].into());
-        kurbo::Affine::new([a, b, c, d, x, y].map(f64::from)).transform_rect_bbox(rect)
-    });
-    let whole = boxes.reduce(|a, b| a.union(b)).unwrap_or_default();
-    [whole.x0 as f32, whole.y0 as f32, whole.x1 as f32, whole.y1 as f32]
 }
 
 fn held<T>(device: &Device, items: &[T]) -> Option<Buffer> {

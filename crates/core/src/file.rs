@@ -41,7 +41,11 @@ impl std::ops::Deref for Bytes {
 type Stamp = (u64, u64, std::time::SystemTime);
 
 fn stamp(metadata: &std::fs::Metadata) -> Option<Stamp> {
-    Some((std::os::unix::fs::MetadataExt::ino(metadata), metadata.len(), metadata.modified().ok()?))
+    #[cfg(unix)]
+    let place = std::os::unix::fs::MetadataExt::ino(metadata);
+    #[cfg(not(unix))]
+    let place = 0;
+    Some((place, metadata.len(), metadata.modified().ok()?))
 }
 
 /// A file written beside the one it will replace, and gone if it does not.
@@ -82,6 +86,9 @@ fn map(file: &File) -> std::io::Result<Bytes> {
 
 pub struct FigFile {
     pub path: PathBuf,
+    /// The first number of the ids of layers made from here on, where the design is also changed
+    /// elsewhere. Without one a layer goes on from those near it.
+    pub session: Option<u32>,
     /// The version this was read from or last written as.
     stamp: Option<Stamp>,
     pub doc: Document,
@@ -178,7 +185,7 @@ impl FigFile {
     fn assemble(path: PathBuf, canvas: Canvas, archive: Option<Bytes>, entries: Vec<Entry>) -> Result<Self> {
         let schema = canvas.schema.clone();
         let doc = Document::from_canvas(canvas)?;
-        let mut file = Self { path, stamp: None, doc, schema, archive, entries, added: Vec::new(), blobs: Vec::new() };
+        let mut file = Self { path, session: None, stamp: None, doc, schema, archive, entries, added: Vec::new(), blobs: Vec::new() };
         file.index_blobs()?;
         Ok(file)
     }
@@ -253,6 +260,44 @@ impl FigFile {
             0 => Some(data.into()),
             _ => crate::inflate(data, entry.size as usize).map(Into::into),
         }
+    }
+
+    /// Every picture and video, by its name in the archive.
+    pub fn media(&self) -> impl Iterator<Item = (&str, std::borrow::Cow<'_, [u8]>)> {
+        let kept = self.entries.iter().map(|entry| &*entry.name).chain(self.added.iter().map(|(name, ..)| &**name));
+        kept.filter_map(|name| Some((name, self.image(name.strip_prefix("images/").or_else(|| name.strip_prefix("videos/"))?)?)))
+    }
+
+    /// Puts in a picture or a video by the name it had in another file, unless it is there.
+    pub fn keep(&mut self, name: &str, bytes: &[u8]) {
+        if !self.entries.iter().any(|entry| entry.name == name) && !self.added.iter().any(|(known, ..)| known == name) {
+            self.added.push((name.to_owned(), crate::crc32(bytes), std::sync::Arc::new(bytes.to_vec())));
+        }
+    }
+
+    /// The design without its pictures and videos: what changes with each version.
+    pub fn bare(&self) -> Vec<u8> {
+        let canvas = self.canvas_bytes();
+        let archive = self.archive.as_ref().filter(|_| !self.entries.is_empty());
+        let Some(archive) = archive else { return canvas };
+        let mut zip = ZipWriter::default();
+        for entry in self.entries.iter().filter(|entry| !entry.name.starts_with("images/") && !entry.name.starts_with("videos/") && !matches!(entry.name.as_str(), "canvas.fig" | "canvas")) {
+            zip.add(&entry.name, entry.method, entry.crc, entry.size, &archive[entry.data.clone()]);
+        }
+        let name = self.entries.iter().find(|entry| matches!(entry.name.as_str(), "canvas.fig" | "canvas")).map_or("canvas.fig", |entry| &entry.name);
+        zip.add(name, 0, crate::crc32(&canvas), canvas.len() as u32, &canvas);
+        zip.finish()
+    }
+
+    /// Whether both are written in the same version of the format.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        self.schema == other.schema && self.doc.kind == other.doc.kind
+    }
+
+    /// What is before and after the records in the message.
+    pub(crate) fn around(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        let records = self.record_array()?;
+        Ok((self.doc.message[..records.start].to_vec(), self.doc.message[records.end..].to_vec()))
     }
 
     #[cfg(test)]

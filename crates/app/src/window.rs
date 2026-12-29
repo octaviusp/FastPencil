@@ -23,8 +23,9 @@ use crate::bench::Bench;
 use crate::gpu::{FORMAT, Gpu};
 use crate::intake::{self, Intake, Item, Source};
 use crate::paint::{Loader, Painter};
+use crate::online::Online;
 use crate::reader::Reader;
-use crate::viewer::{Clip, Key, Mods, Viewer};
+use crate::viewer::{Clip, Key, Mods, Talk, Viewer};
 
 pub struct State {
     viewer: RefCell<Viewer>,
@@ -37,6 +38,11 @@ pub struct State {
     text: OnceCell<Retained<NSTextView>>,
     /// Whether the text view is on screen.
     typing: Cell<bool>,
+    /// Where words to an agent are written, in what scrolls them; whether the keys go there; and
+    /// what it shows, by the conversation and the times it was rewritten.
+    writer: OnceCell<(Retained<NSScrollView>, Retained<NSTextView>)>,
+    writing: Cell<bool>,
+    written: Cell<(u64, u64)>,
     bench: RefCell<Option<Bench>>,
     started: Instant,
     shown: Cell<bool>,
@@ -56,7 +62,10 @@ define_class!(
     // SAFETY: the methods have the protocol's signatures.
     unsafe impl NSTextDelegate for View {
         #[unsafe(method(textDidChange:))]
-        fn text_changed(&self, _: &NSNotification) {
+        fn text_changed(&self, of: &NSNotification) {
+            if self.writes(of) {
+                return self.wrote();
+            }
             if let Some(text) = self.ivars().text.get() {
                 let (value, letter) = (text.string().to_string(), next_letter(text));
                 self.with(|viewer| {
@@ -70,7 +79,10 @@ define_class!(
     // SAFETY: as above.
     unsafe impl NSTextViewDelegate for View {
         #[unsafe(method(textViewDidChangeSelection:))]
-        fn letter_changed(&self, _: &NSNotification) {
+        fn letter_changed(&self, of: &NSNotification) {
+            if self.writes(of) {
+                return self.wrote();
+            }
             if let Some(text) = self.ivars().text.get() {
                 let letter = next_letter(text);
                 self.with(|viewer| viewer.typing_at(letter));
@@ -78,8 +90,8 @@ define_class!(
         }
 
         #[unsafe(method(textView:doCommandBySelector:))]
-        fn text_command(&self, _: &NSTextView, command: Sel) -> bool {
-            self.commanded(command)
+        fn text_command(&self, text: &NSTextView, command: Sel) -> bool {
+            if self.ivars().writer.get().is_some_and(|(_, writer)| std::ptr::eq(&**writer, text)) { self.write_commanded(command) } else { self.commanded(command) }
         }
     }
 
@@ -152,6 +164,11 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let (x, y) = self.at(event);
+            if self.ivars().writing.get() && let Some(window) = self.window() {
+                // The viewer gives the keys back where the click asks for it.
+                window.makeFirstResponder(Some(self));
+                self.ivars().writing.set(false);
+            }
             // The empty part of the bar moves the window, and a double click there zooms it.
             let bar = y < crate::viewer::BAR && !self.ivars().viewer.borrow().hits.iter().any(|(rect, _)| crate::ui::inside(*rect, x, y));
             if let (true, Some(window)) = (bar, self.window()) {
@@ -218,10 +235,12 @@ define_class!(
         /// Undo picked in the menu: of what is typed in a search, else of what the hand did.
         #[unsafe(method(undo:))]
         fn undo_picked(&self, _: Option<&AnyObject>) {
-            if !self.ivars().typing.get() {
-                return self.with(|viewer| viewer.act(crate::viewer::Action::Undo));
-            }
-            if let Some(undo) = self.text_view().undoManager().filter(|undo| undo.canUndo()) {
+            let text = match self.ivars().writer.get() {
+                _ if self.ivars().typing.get() => self.text_view(),
+                Some((_, writer)) if self.ivars().writing.get() => writer,
+                _ => return self.with(|viewer| viewer.act(crate::viewer::Action::Undo)),
+            };
+            if let Some(undo) = text.undoManager().filter(|undo| undo.canUndo()) {
                 undo.undo();
             }
         }
@@ -232,7 +251,9 @@ define_class!(
             let edits = || matches!(key(event), Some(Key::Char('a' | 'c' | 'v' | 'x' | 'z' | 'A' | 'C' | 'V' | 'X' | 'Z')));
             // With ⌃ they are the system's, as ⌃⌘F.
             let control = event.modifierFlags().contains(NSEventModifierFlags::Control);
-            mods(event).command && !control && !(self.ivars().typing.get() && edits()) && self.pressed(event)
+            let writes = self.ivars().writing.get() && !self.ivars().typing.get();
+            let pictured = writes && matches!(key(event), Some(Key::Char('v' | 'V'))) && mods(event).command && self.paste_picture();
+            pictured || mods(event).command && !control && !((self.ivars().typing.get() || writes) && edits()) && self.pressed(event)
         }
     }
 
@@ -366,6 +387,9 @@ impl View {
             pace: Cell::new(0.0),
             text: OnceCell::new(),
             typing: Cell::new(false),
+            writer: OnceCell::new(),
+            writing: Cell::new(false),
+            written: Cell::new((0, 0)),
             bench: RefCell::new(bench),
             started,
             shown: Cell::new(false),
@@ -384,6 +408,10 @@ impl View {
         view.registerForDraggedTypes(&NSArray::from_slice(&kinds));
         let waker = std::sync::Arc::clone(&shared);
         view.ivars().viewer.borrow_mut().reader = Some(Reader::new(move || waker.call(sel!(filesChanged))));
+        let waker = std::sync::Arc::clone(&shared);
+        view.ivars().viewer.borrow_mut().online = Some(Online::new(move || waker.call(sel!(filesChanged))));
+        let waker = std::sync::Arc::clone(&shared);
+        view.ivars().viewer.borrow_mut().talk.wake_with(move || waker.call(sel!(filesChanged)));
         watch(shared);
         view.setLayer(Some(&view.ivars().layer));
         view.setWantsLayer(true);
@@ -406,6 +434,63 @@ impl View {
             () => return false,
         };
         self.with(|viewer| _ = viewer.key(key, Mods::default()));
+        true
+    }
+
+    fn writes(&self, of: &NSNotification) -> bool {
+        let object = of.object();
+        self.ivars().writer.get().zip(object).is_some_and(|((_, writer), object)| std::ptr::addr_eq(&**writer, &*object))
+    }
+
+    /// Tells the viewer what is written to an agent. That it is means that the keys go there.
+    fn wrote(&self) {
+        let Some((_, writer)) = self.ivars().writer.get() else { return };
+        let (words, letter) = (writer.string().to_string(), next_letter(writer));
+        let here = self.window().and_then(|window| window.firstResponder()).is_some_and(|first| std::ptr::addr_eq(&*first, &**writer));
+        self.with(|viewer| {
+            viewer.written(&words, letter);
+            if here && !viewer.talk.typing {
+                viewer.talk.typing = true;
+                viewer.refresh();
+            }
+        });
+    }
+
+    fn write_commanded(&self, command: Sel) -> bool {
+        let key = match () {
+            () if command == sel!(cancelOperation:) => Key::Escape,
+            () if command == sel!(insertNewline:) => Key::Enter,
+            () if command == sel!(moveUp:) => Key::Up,
+            () => return false,
+        };
+        // ⇧↵ begins another line.
+        let flags = NSEvent::modifierFlags_class();
+        let mods = Mods { shift: flags.contains(NSEventModifierFlags::Shift), option: flags.contains(NSEventModifierFlags::Option), command: false };
+        let mut done = false;
+        self.with(|viewer| done = viewer.write_key(key, mods));
+        done
+    }
+
+    /// Gives the agent the picture on the clipboard, as a file: whether there was one.
+    fn paste_picture(&self) -> bool {
+        let board = NSPasteboard::generalPasteboard();
+        // SAFETY: the types are AppKit's own names.
+        let (file, string) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
+        let has = |kind| board.stringForType(kind).is_some_and(|text| !text.to_string().trim().is_empty());
+        // Words are pasted as words, also with a picture of them beside or when they begin with "/".
+        if has(string) && !has(file) {
+            return false;
+        }
+        let items = offered(&board);
+        let files: Vec<PathBuf> = items.iter().filter_map(|item| match item.first()? {
+            Source::File(path) => Some(path.clone()),
+            Source::Data(bytes) => intake::kept(bytes),
+            Source::Address(_) => None,
+        }).collect();
+        if files.is_empty() {
+            return false;
+        }
+        self.with(|viewer| viewer.attach(&files));
         true
     }
 
@@ -452,6 +537,7 @@ impl View {
                 self.performSelector_withObject_afterDelay(sel!(wake), None, delay.as_secs_f64()) };
         }
         self.sync_text();
+        self.sync_writer();
         if let Some(clip) = clip {
             put(&clip, &NSPasteboard::generalPasteboard());
         }
@@ -572,6 +658,92 @@ impl View {
             text.setDelegate(Some(ProtocolObject::from_ref(self)));
             text
         })
+    }
+
+    fn writer(&self) -> &(Retained<NSScrollView>, Retained<NSTextView>) {
+        self.ivars().writer.get_or_init(|| {
+            let text = NSTextView::initWithFrame(NSTextView::alloc(self.mtm()), CGRect::default());
+            text.setDrawsBackground(false);
+            text.setRichText(false);
+            text.setAllowsUndo(true);
+            text.setAutomaticQuoteSubstitutionEnabled(false);
+            text.setAutomaticDashSubstitutionEnabled(false);
+            text.setTextContainerInset(NSSize { width: 0.0, height: 0.0 });
+            text.setHorizontallyResizable(false);
+            text.setVerticallyResizable(true);
+            text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            // SAFETY: the container is the view's own, read on the main thread.
+            if let Some(container) = unsafe { text.textContainer() } {
+                container.setLineFragmentPadding(0.0);
+                container.setWidthTracksTextView(true);
+            }
+            // As tall as the lines the panel makes room for.
+            let lines = NSMutableParagraphStyle::new();
+            lines.setMinimumLineHeight(crate::agent::draw::LEADING.into());
+            lines.setMaximumLineHeight(crate::agent::draw::LEADING.into());
+            text.setDefaultParagraphStyle(Some(&lines));
+            let font = Font::system(crate::agent::prose::SIZE, false);
+            // SAFETY: a CTFont is an NSFont: the two are toll-free bridged.
+            text.setFont(Some(unsafe { &*(font.address() as *const NSFont) }));
+            let color = |[r, g, b, a]: [f32; 4]| NSColor::colorWithSRGBRed_green_blue_alpha(r.into(), g.into(), b.into(), a.into());
+            text.setTextColor(Some(&color(crate::ui::TEXT)));
+            text.setInsertionPointColor(Some(&color(crate::ui::SIGNAL)));
+            text.setDelegate(Some(ProtocolObject::from_ref(self)));
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(self.mtm()), CGRect::default());
+            scroll.setDrawsBackground(false);
+            scroll.setHasVerticalScroller(false);
+            scroll.setDocumentView(Some(&text));
+            (scroll, text)
+        })
+    }
+
+    /// Lays the text view over the place to write in, with the words of the conversation shown.
+    fn sync_writer(&self) {
+        let state = self.ivars();
+        let now = {
+            let Ok(viewer) = state.viewer.try_borrow() else { return };
+            // While it slides in there is nothing to lie over yet, and a search covers it.
+            let there = viewer.talk.turned.is_none() && viewer.palette.is_none();
+            let field = crate::agent::draw::field(&viewer).filter(|_| there);
+            field.zip(viewer.chat().map(|chat| ((chat.number, viewer.talk.rewritten), chat.draft.clone()))).map(|(field, (key, words))| (field, key, words, viewer.talk.typing))
+        };
+        let Some((field, key, words, types)) = now else {
+            if let Some((scroll, _)) = state.writer.get().filter(|(scroll, _)| unsafe { scroll.superview() }.is_some()) {
+                let had = state.writing.replace(false);
+                scroll.removeFromSuperview();
+                if let Some(window) = self.window().filter(|_| had && !state.typing.get()) {
+                    window.makeFirstResponder(Some(self));
+                }
+            }
+            return;
+        };
+        let (scroll, text) = self.writer();
+        let [x0, y0, x1, y1] = field.map(f64::from);
+        let frame = CGRect { origin: CGPoint { x: x0, y: y0 }, size: CGSize { width: x1 - x0, height: y1 - y0 } };
+        if scroll.frame() != frame {
+            scroll.setFrame(frame);
+            text.setMinSize(frame.size);
+            text.setMaxSize(CGSize { width: frame.size.width, height: 1e7 });
+            text.setFrameSize(CGSize { width: frame.size.width, height: text.frame().size.height.max(frame.size.height) });
+        }
+        // SAFETY: only read, on the main thread.
+        if unsafe { scroll.superview() }.is_none() {
+            self.addSubview(scroll);
+        }
+        if state.written.replace(key) != key && text.string().to_string() != words {
+            text.setString(&NSString::from_str(&words));
+            // What was typed before cannot be put back in other words.
+            text.breakUndoCoalescing();
+            if let Some(undo) = text.undoManager() {
+                undo.removeAllActions();
+            }
+            text.scrollRangeToVisible(NSRange { location: words.encode_utf16().count(), length: 0 });
+        }
+        if state.writing.replace(types) != types
+            && let Some(window) = self.window()
+        {
+            if types { window.makeFirstResponder(Some(text)) } else { window.makeFirstResponder(Some(self)) };
+        }
     }
 
     /// The text is emptied for every search, and what was typed in the last one cannot be put
@@ -701,6 +873,12 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn ends(&self, _: &NSNotification) {
             crate::play::sweep();
+            if let Some(view) = self.ivars().get() {
+                view.with(|viewer| {
+                    viewer.online = None;
+                    viewer.talk.end();
+                });
+            }
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -772,10 +950,18 @@ pub fn run(files: &[PathBuf], bench: Option<Bench>, started: Instant) -> Result<
         viewer.tail = live::folder().map(|folder| Tail::new(folder.join("live")));
         viewer.calm = calm();
         viewer.list = fastpencil_core::highlight::path();
+        viewer.links = fastpencil_core::online::folder().map(|folder| folder.join("links"));
         // As events name them: whole, with no links on the way.
         viewer.scratch = [std::env::temp_dir(), "/tmp".into(), "/var/folders".into()].iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     }
     std::thread::spawn(crate::play::sweep);
+    if bench.is_none() {
+        Online::sync();
+    }
+    if !measuring {
+        viewer.talk = Talk::new(|| {});
+        viewer.talk.native = true;
+    }
     files.iter().for_each(|file| viewer.open(file));
     let view = View::new(viewer, bench, started, mtm);
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;

@@ -15,8 +15,8 @@ use open_pencil_scene_graph::Variables;
 use open_pencil_scene_graph::bindings::{self, Field, PaintList};
 use open_pencil_scene_graph::variables::{Color, Literal, Memo, VariableType};
 
-use super::Run;
-use crate::edit::{Fields, Target, field, items, list_of};
+use super::{Run, Shelf};
+use crate::edit::{Edit, Fields, Target, damaged, field, items, list_of};
 use crate::kiwi::{Val, encode, patch};
 use crate::{FigFile, Result};
 
@@ -183,6 +183,24 @@ fn recolored(schema: &Schema, definition: usize, item: &[u8], color: Val) -> Res
     }
     Ok(out)
 }
+
+/// The fields [`saved`] knows.
+const ALL_SAVED: [Field; 14] = [
+    Field::CornerRadius,
+    Field::TopLeftRadius,
+    Field::TopRightRadius,
+    Field::BottomLeftRadius,
+    Field::BottomRightRadius,
+    Field::StrokeWeight,
+    Field::ItemSpacing,
+    Field::CounterAxisSpacing,
+    Field::PaddingTop,
+    Field::PaddingRight,
+    Field::PaddingBottom,
+    Field::PaddingLeft,
+    Field::FontSize,
+    Field::Opacity,
+];
 
 /// The field a number is saved in.
 fn saved(field: Field) -> Option<&'static str> {
@@ -380,6 +398,79 @@ impl Run<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// What every bound layer of a version shows.
+pub(in crate::edit) struct Noted(HashMap<Target, Shown>);
+
+fn every_page(file: &FigFile) -> Vec<usize> {
+    (0..file.doc.index.pages.len()).collect()
+}
+
+impl Noted {
+    pub(in crate::edit) fn of(file: &FigFile) -> Result<Self> {
+        let variables = crate::page::variables(file);
+        if variables.variables().next().is_none() {
+            return Ok(Self(HashMap::new()));
+        }
+        Ok(Self(all(file, &variables, &every_page(file), true)?.into_iter().map(|bound| (bound.target, bound.shown)).collect()))
+    }
+}
+
+/// Brings up to date the bound layers of a design made of two versions, where a token or a mode of
+/// one met a layer of the other.
+pub(in crate::edit) fn catch_up(edit: &mut Edit<'_>, versions: &[Noted; 2]) -> Result<()> {
+    if edit.variables.variables().next().is_none() {
+        return Ok(());
+    }
+    let mut shown = HashMap::new();
+    for bound in all(edit.file, &edit.variables, &every_page(edit.file), true)? {
+        let target = &bound.target;
+        let was = |slot: Slot| versions.iter().filter_map(move |version| version.0.get(target)?.iter().find(|(known, _)| *known == slot)).map(|(_, value)| value);
+        // Its record is that of either version: if one showed something else, it may hold that.
+        let old: Shown = bound.shown.iter().map(|(slot, now)| (*slot, was(*slot).find(|was| *was != now).unwrap_or(now).clone())).collect();
+        shown.insert(bound.target, old);
+    }
+    let shelf = Shelf::default();
+    let mut run = Run::new(edit, &shelf);
+    run.before = Some(Before { shown, copies: true });
+    run.follow()
+}
+
+/// Whether a field of two versions of a record is the same but for what a token they both are bound
+/// to came to in each.
+pub(in crate::edit) fn same_token(schema: &Schema, definition: usize, name: &str, records: [&[u8]; 2]) -> Result<bool> {
+    let list = match name {
+        "fillPaints" => Some(PaintList::Fills),
+        "strokePaints" => Some(PaintList::Strokes),
+        _ => None,
+    };
+    let known = |field: Field| saved(field) == Some(name) || field == Field::CornerRadius && CORNERS.contains(&name);
+    if list.is_none() && !ALL_SAVED.iter().any(|&field| known(field)) {
+        return Ok(false);
+    }
+    let read = |bytes: &[u8]| -> Result<NodeChange> { open_pencil_fig::kiwi::from_message(schema, bytes, 0, definition).map_err(damaged) };
+    let bound = |record: &NodeChange| -> Vec<(Option<usize>, String)> {
+        let of = bindings::bindings(record);
+        of.iter()
+            .filter_map(|binding| match binding.target {
+                bindings::Target::Paint { list: of, index } if list == Some(of) => Some((Some(index), binding.variable.clone())),
+                bindings::Target::Field(field) if known(field) && binding.multiplier == 1.0 => Some((None, binding.variable.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let [mine, theirs] = [bound(&read(records[0])?), bound(&read(records[1])?)];
+    if mine.is_empty() || mine != theirs {
+        return Ok(false);
+    }
+    let (Some(_), Some(paint)) = (list, schema.definition("Paint")) else { return Ok(list.is_none()) };
+    let bare = |record: &[u8]| -> Result<Vec<Vec<u8>>> {
+        let Some(range) = field(schema, definition, record, name)? else { return Ok(Vec::new()) };
+        let paints = items(schema, paint, &record[range])?.into_iter().enumerate();
+        paints.map(|(at, one)| if mine.iter().any(|(index, _)| *index == Some(at)) { patch(schema, paint, &one, &[("color", None)]) } else { Ok(one) }).collect()
+    };
+    Ok(bare(records[0])? == bare(records[1])?)
 }
 
 /// The colors saved in layers' own records that are not what their variables say.

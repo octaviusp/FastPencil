@@ -8,6 +8,7 @@ mod looks;
 mod pages;
 mod script;
 mod tokens;
+mod variants;
 
 use std::path::{Path, PathBuf};
 

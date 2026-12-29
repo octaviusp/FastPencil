@@ -183,6 +183,11 @@ impl Agent {
         Some((at.0, age - slot.max(at.1)))
     }
 
+    /// Whether it goes by that name.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.who == name
+    }
+
     pub fn is(&self, event: &Event) -> bool {
         // An area is one agent's, whoever made it.
         self.file == event.file && self.area == event.area && (self.area.is_some() || self.who == event.who)

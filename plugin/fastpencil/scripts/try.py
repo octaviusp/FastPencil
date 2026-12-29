@@ -57,7 +57,8 @@ def picture(folder: str) -> str:
 def run(cli: str, script: str, folder: str) -> subprocess.CompletedProcess:
     script = re.sub(r'src="[^"]*"', f'src="{picture(folder)}"', script.replace("/tmp/", f"{folder}/"))
     # `open` would put a window in front of whoever is at this Mac: only its file is looked at.
-    script = f'set -e\nPATH="{folder}/bin:$PATH"\nfastpencil() {{ if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
+    # What is online needs a server, and scripts/try-online.py has one.
+    script = f'set -e\nPATH="{folder}/bin:$PATH"\nfastpencil() {{ for word in "$@"; do case "$word" in setup|sync|push|pull|live|share|online) return 0;; esac; done; if [ "$1" = open ]; then test -f "$2"; else "{cli}" "$@"; fi; }}\n{script}'
     return subprocess.run(["bash", "-c", script], cwd=folder, env=apart(folder), capture_output=True, text=True, timeout=60)
 
 

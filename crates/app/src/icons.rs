@@ -1,6 +1,6 @@
 //! The interface's icons: seven by seven cells, drawn by the canvas's own renderer.
 
-use kurbo::{BezPath, Rect, Shape};
+use kurbo::{Affine, BezPath, Rect, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
@@ -25,6 +25,9 @@ pub enum Icon {
     Folder,
     Open,
     Export,
+    /// A design online.
+    Cloud,
+    Share,
     Code,
     Check,
     Play,
@@ -33,6 +36,17 @@ pub enum Icon {
     /// An agent's pointer, and the dark edge around it.
     Cursor,
     CursorEdge,
+    /// The versions of something, one over the other.
+    Variants,
+    Send,
+    Stop,
+    Terminal,
+    /// What is folded, and what is not.
+    Folded,
+    Unfolded,
+    /// The marks of the agents' makers.
+    Claude,
+    Codex,
 }
 
 /// Cells on a side.
@@ -64,16 +78,40 @@ impl Icon {
             Self::Folder => ["###....", "#..####", "#.....#", "#.....#", "#.....#", "#.....#", "#######"],
             Self::Open => [".......", "...####", ".....##", "....#.#", "...#..#", "..#....", ".#....."],
             Self::Export => ["...#...", "..###..", ".#.#.#.", "...#...", "#..#..#", "#.....#", "#######"],
+            Self::Cloud => ["..###..", ".#...#.", "#..#..#", "#.###.#", ".#.#.#.", "...#...", "...#..."],
+            Self::Share => [".....##", ".....##", "..##...", "##.....", "..##...", ".....##", ".....##"],
             Self::Code => [".......", "..#.#..", ".#...#.", "#.....#", ".#...#.", "..#.#..", "......."],
             Self::Check => [".......", "......#", ".....#.", "#...#..", ".#.#...", "..#....", "......."],
             Self::Play => [".#.....", ".###...", ".#####.", ".######", ".#####.", ".###...", ".#....."],
             Self::Mark => ["...#...", "...#...", "..#.#..", "##...##", "..#.#..", "...#...", "...#..."],
+            Self::Variants => ["#####..", "#...#..", "#...###", "#...#.#", "#####.#", "..#...#", "..#####"],
+            Self::Send => ["...#...", "..###..", ".#.#.#.", "#..#..#", "...#...", "...#...", "...#..."],
+            Self::Stop => [".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", "......."],
+            Self::Terminal => ["#......", ".#.....", "..#....", ".#.....", "#......", ".......", "...####"],
+            Self::Folded => [".......", "..#....", "...#...", "....#..", "...#...", "..#....", "......."],
+            Self::Unfolded => [".......", ".......", ".#...#.", "..#.#..", "...#...", ".......", "......."],
+            // They have a drawing of their own.
+            Self::Claude | Self::Codex => ["......."; CELLS],
             Self::Cursor | Self::CursorEdge => ["#......", "##.....", "###....", "####...", "#####..", "###....", "#..#..."],
         }
     }
 
+    /// The drawing of a mark that is no cells, in a box as large as theirs.
+    fn drawn(self) -> Option<BezPath> {
+        let svg = match self {
+            Self::Claude => include_str!("logos/claude.svg"),
+            Self::Codex => include_str!("logos/codex.svg"),
+            _ => return None,
+        };
+        let path = BezPath::from_svg(svg.split_once(" d=\"")?.1.split('"').next()?).ok()?;
+        Some(Affine::scale(CELLS as f64 / 24.0) * path)
+    }
+
     /// Its cells, each one unit wide: those side by side in a row are one box.
     pub fn outline(self) -> BezPath {
+        if let Some(path) = self.drawn() {
+            return path;
+        }
         let mut path = BezPath::new();
         let edge = if self == Self::CursorEdge { EDGE } else { 0.0 };
         for (y, row) in self.cells().iter().enumerate() {
@@ -105,6 +143,10 @@ mod tests {
                     assert_eq!(on, cell == b'#', "{icon:?} at {x} {y}");
                 }
             }
+        }
+        for mark in [Icon::Claude, Icon::Codex] {
+            let around = mark.outline().bounding_box();
+            assert!(around.width() > 6.0 && Rect::new(0.0, 0.0, 7.0, 7.0).inset(0.1).union(around).width() < 7.3, "{mark:?} {around:?}");
         }
         // The edge goes around all of the pointer.
         assert_eq!(Icon::CursorEdge.outline().bounding_box(), Icon::Cursor.outline().bounding_box().inset(EDGE));

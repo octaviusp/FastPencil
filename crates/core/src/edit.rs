@@ -2,6 +2,7 @@
 //! out again only what they moved. Nothing reaches the disk until the caller saves.
 
 pub(crate) mod fits;
+mod merge;
 mod ops;
 mod settle;
 
@@ -13,6 +14,7 @@ use open_pencil_fig::kiwi::{self, Reader};
 use open_pencil_fig::model::NodeChange;
 use open_pencil_scene_graph::variables::Variables;
 
+pub use merge::{Conflict, Side, later_wins, merge};
 pub use ops::{Edited, Given, Made, fonts, hex, run, run_in, run_with, sources};
 use settle::{resize, settle};
 
@@ -77,7 +79,7 @@ fn damaged<E>(_: E) -> Error {
 type Grown = HashMap<u64, [[f32; 2]; 2]>;
 
 /// Sets fields over ones already gathered; the last value of a field wins.
-fn merge(into: &mut Fields, fields: Fields) {
+fn lay_over(into: &mut Fields, fields: Fields) {
     for (name, value) in fields {
         match into.iter_mut().find(|(known, _)| *known == name) {
             Some(known) => known.1 = value,
@@ -146,6 +148,7 @@ pub struct Edit<'a> {
 
 impl<'a> Edit<'a> {
     pub fn new(file: &'a mut FigFile) -> Self {
+        file.session = file.session.or_else(|| Some(crate::online::link(&file.path)?.session));
         let mut last = HashMap::new();
         for record in &file.doc.index.records {
             let local = last.entry(record.guid >> 32).or_insert(0);
@@ -275,8 +278,9 @@ impl<'a> Edit<'a> {
     }
 
     pub fn new_guid(&mut self, near: u64) -> u64 {
-        // Session 0 holds the document's own records.
-        let session = (near >> 32).max(1);
+        // Session 0 holds the document's own records. One that others change elsewhere numbers its
+        // layers where they do not.
+        let session = self.file.session.map_or((near >> 32).max(1), u64::from);
         let local = self.last.entry(session).or_insert(0);
         *local += 1;
         session << 32 | *local
@@ -285,7 +289,7 @@ impl<'a> Edit<'a> {
     /// Sets a layer's fields: on its record, or as overrides where it is inside an instance.
     pub fn set(&mut self, target: &Target, fields: Fields) {
         if target.inside.is_empty() {
-            merge(self.draft.changes.entry(target.guid).or_default(), fields);
+            lay_over(self.draft.changes.entry(target.guid).or_default(), fields);
         } else {
             put(self.draft.overrides.entry(target.guid).or_default(), &target.inside, fields);
         }
@@ -327,7 +331,7 @@ impl<'a> Edit<'a> {
 
     pub fn add(&mut self, guid: u64, bytes: Vec<u8>, fields: Fields) {
         self.draft.added.push((guid, bytes));
-        merge(self.draft.changes.entry(guid).or_default(), fields);
+        lay_over(self.draft.changes.entry(guid).or_default(), fields);
     }
 
     fn position(&self, record: RecordId) -> String {
@@ -749,7 +753,7 @@ pub fn transform(m: kurbo::Affine) -> Val {
 
 fn put(list: &mut Vec<(Vec<u64>, Fields)>, path: &[u64], fields: Fields) {
     match list.iter_mut().find(|(known, _)| known == path) {
-        Some((_, known)) => merge(known, fields),
+        Some((_, known)) => lay_over(known, fields),
         None => list.push((path.to_vec(), fields)),
     }
 }

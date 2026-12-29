@@ -5,16 +5,18 @@ use std::path::Path;
 
 use fastpencil_core::page::{Kind, Node, Paint};
 
+use crate::agent::HOSTS;
 use crate::away::{self, away};
 use crate::crew::{on, summary};
 use crate::doc::Doc;
 use crate::icons::Icon;
 use crate::motion::spring;
+use crate::online::Standing;
 use crate::paint::{corners, tool, tool_width};
 use crate::palette::{Palette, ROWS, Scope};
 use crate::start;
 use crate::ui::{ALL, BONE, Box4, DIM, FAINT, GROUND, INK, INNER, Marks, OVER, PALE_INK, RAISED, ROUND, SIGNAL, TEXT, Ui, WRONG, faded, without};
-use crate::viewer::{Action, BAR, COMES, COPIED, Viewer};
+use crate::viewer::{Action, BAR, COMES, COPIED, Say, Viewer};
 
 type Paper<'a> = Ui<'a, Action>;
 
@@ -37,19 +39,25 @@ pub fn layer_icon(node: &Node) -> Icon {
 }
 
 pub fn draw(viewer: &mut Viewer, ui: &mut Paper) {
-    let (w, h) = (viewer.size.0 as f32, viewer.size.1 as f32);
+    let (whole, h) = (viewer.size.0 as f32, viewer.size.1 as f32);
+    // What is about the page keeps to its part of the window.
+    let w = whole - viewer.panel_shown() as f32;
     match viewer.doc() {
         Some(doc) => {
             if doc.whole().is_none() {
                 empty(viewer, doc, ui, w, h);
             }
             strip(viewer, doc, ui, w, h);
+            if viewer.optional() {
+                crate::variants::draw(viewer, ui, h);
+            }
+            crate::agent::draw::draw(viewer, ui);
         }
         None => start::home(viewer, ui, w, h),
     }
-    bar(viewer, ui, w);
+    bar(viewer, ui, whole);
     if viewer.palette.is_some() {
-        palette(viewer, ui, w, h);
+        palette(viewer, ui, whole, h);
     }
     // Under the bar, one below the other: clear of the strip and of the card of what is picked.
     // While something is searched the bar is under points, and the place of what is said.
@@ -96,14 +104,15 @@ fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
     let open = viewer.doc().is_some();
     // The tabs sit in the middle and give up width before they give up being centered.
     let titles: Vec<String> = viewer.docs.iter().map(Doc::title).collect();
-    let room = (w - 300.0).max(120.0);
+    let room = (w - 340.0).max(120.0);
     let wants: Vec<f32> = titles.iter().zip(&viewer.docs).map(|(title, doc)| (ui.width(title, 12.5, false) + 26.0 + signs(viewer, &doc.path, 4)).min(220.0)).collect();
     // The one shown keeps its width; the rest share what is left.
     let shown = viewer.active.map_or(0.0, |at| wants[at]);
     let most = ((room - 72.0 - shown) / (titles.len().max(2) - 1) as f32 - 4.0).clamp(44.0, 220.0);
     let widths: Vec<f32> = wants.into_iter().enumerate().map(|(at, wants)| if viewer.active == Some(at) { wants } else { wants.min(most) }).collect();
     // Of more tabs than there is room for, those around the one shown.
-    let space = w - 124.0 - 36.0 - 32.0 - if viewer.crew.is_empty() { 8.0 } else { 44.0 };
+    let hosts = if open { HOSTS_ROOM } else { 0.0 };
+    let space = w - hosts - 124.0 - 36.0 - 32.0 - if viewer.crew.is_empty() { 8.0 } else { 44.0 };
     let run = around(&widths, viewer.active.unwrap_or(0), space);
     let (before, after) = (run.start, titles.len() - run.end);
     let more = [before, after].iter().filter(|count| **count > 0).count() as f32 * MORE;
@@ -158,7 +167,41 @@ fn bar(viewer: &Viewer, ui: &mut Paper, w: f32) {
     if ui.hovered([x, middle - 14.0, x + 28.0, middle + 14.0]) {
         tip(ui, "New canvas   ⌘N", x + 14.0, middle, w);
     }
-    crew(viewer, ui, x + 32.0, w, middle);
+    crew(viewer, ui, x + 32.0, w - hosts, middle);
+    if open {
+        agents(viewer, ui, w, middle);
+    }
+}
+
+/// The room of the ways to the agents of the panel, at the end of the bar.
+const HOSTS_ROOM: f32 = 76.0;
+
+/// The agents that work beside the canvas: a click opens one there.
+fn agents(viewer: &Viewer, ui: &mut Paper, w: f32, middle: f32) {
+    let mut told = None;
+    for (at, host) in HOSTS.into_iter().enumerate() {
+        let x = w - 58.0 + at as f32 * 32.0;
+        let rect = [x - 15.0, middle - 15.0, x + 15.0, middle + 15.0];
+        let shown = viewer.talks() && viewer.chat().is_some_and(|chat| chat.host == host);
+        let over = ui.hovered(rect);
+        if shown || over {
+            ui.fill(rect, INNER, if shown { OVER } else { RAISED }, ALL);
+        }
+        ui.icon(host.icon(), (x, middle), 17.5, if shown || over { host.color() } else { DIM }, ALL);
+        ui.hit(rect, Action::Talk(Say::Host(host)));
+        let mine = || viewer.desk().into_iter().flat_map(|desk| &desk.chats).filter(|chat| chat.host == host);
+        if mine().any(|chat| chat.works()) {
+            ui.sign(2, (x + 10.0, middle + 10.0), 8.0, host.color(), !viewer.calm, ALL);
+        } else if mine().any(|chat| chat.unread) {
+            ui.fill([x + 7.0, middle + 7.0, x + 13.0, middle + 13.0], 1.0, SIGNAL, ALL);
+        }
+        if over && !shown {
+            told = Some((host, x));
+        }
+    }
+    if let Some((host, x)) = told {
+        tip(ui, &format!("Design with {}   ⌘L", host.name()), x, middle, w);
+    }
 }
 
 /// The room that says how many tabs are not shown on one side takes.
@@ -197,7 +240,7 @@ fn around(widths: &[f32], on: usize, space: f32) -> std::ops::Range<usize> {
 }
 
 /// What something in the bar is, under it.
-fn tip(ui: &mut Paper, text: &str, x: f32, middle: f32, w: f32) {
+pub fn tip(ui: &mut Paper, text: &str, x: f32, middle: f32, w: f32) {
     let wide = ui.width(text, 12.5, false).min(w - 48.0) + 25.0;
     let left = (x - wide / 2.0).min(w - wide - 12.0);
     ui.float([left, middle + 20.0, left + wide, middle + 48.0]);
@@ -206,7 +249,7 @@ fn tip(ui: &mut Paper, text: &str, x: f32, middle: f32, w: f32) {
 
 /// The box on an empty page where an agent's first layer is about to be, if there is room.
 pub fn easel(viewer: &Viewer) -> Option<Box4> {
-    let (w, h) = (viewer.size.0 as f32, viewer.size.1 as f32);
+    let (w, h) = (viewer.view().width() as f32, viewer.size.1 as f32);
     let side = (h - 440.0).min(w - 80.0).clamp(0.0, 460.0);
     let (left, top) = ((w - side) / 2.0, (h - side) / 2.0 - 40.0);
     (side > 100.0).then_some([left, top, left + side, top + side])
@@ -328,11 +371,30 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
     if on(&viewer.crew, &doc.path).next().is_some() {
         tools.push((Icon::Cursor, if viewer.along { "Following" } else { "Follow" }, Action::Follow));
     }
+    if !viewer.options.groups.is_empty() {
+        tools.push((Icon::Variants, "Variants", Action::Variants));
+    }
+    // Online is for whoever has a server; without one nothing speaks of it.
+    if let Some(online) = viewer.online.as_ref().filter(|online| online.served || online.link(&doc.path).is_some()) {
+        let standing = online.standing(&doc.path);
+        tools.push((Icon::Cloud, standing.label(), Action::Push));
+        if online.link(&doc.path).is_some() {
+            tools.push((Icon::Share, "Share", Action::Share));
+        }
+    }
     // The zoom's number changes on every frame of a pinch; its place does not.
     let number = 48.0;
     // In a narrow window the names of the page and the rest give up what they can.
     let fixed = number + 72.0 + 8.0;
-    let widths: Vec<f32> = tools.iter().map(|(_, text, _)| tool_width(ui, text).min(210.0)).collect();
+    let mut widths: Vec<f32> = tools.iter().map(|(_, text, _)| tool_width(ui, text).min(210.0)).collect();
+    // First the words that their icons say as well.
+    for plain in [Icon::Share, Icon::Search, Icon::Variants, Icon::Cloud, Icon::Cursor] {
+        if widths.iter().sum::<f32>() > w - 24.0 - fixed
+            && let Some(at) = tools.iter().position(|(icon, ..)| *icon == plain)
+        {
+            widths[at] = 36.0;
+        }
+    }
     let room = ((w - 24.0 - fixed) / widths.iter().sum::<f32>()).min(1.0);
     let widths: Vec<f32> = widths.iter().map(|width| width * room).collect();
     let total = widths.iter().sum::<f32>() + fixed;
@@ -350,7 +412,13 @@ fn strip(viewer: &Viewer, doc: &Doc, ui: &mut Paper, w: f32, h: f32) {
         if icon == leads {
             lead = [x, top + 4.0, x + width, top + 36.0];
         }
-        let color = if icon == Icon::Cursor && viewer.along { SIGNAL } else { TEXT };
+        let color = match icon {
+            Icon::Cursor if viewer.along => SIGNAL,
+            Icon::Variants if !viewer.optional() => DIM,
+            Icon::Cloud if text == Standing::Live.label() => SIGNAL,
+            Icon::Cloud if text == Standing::Trouble.label() => WRONG,
+            _ => TEXT,
+        };
         tool(ui, icon, text, (x, middle), width, color, action);
         x += width;
     }

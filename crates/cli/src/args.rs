@@ -14,6 +14,7 @@ pub enum Command {
     Find,
     Show,
     Tokens,
+    Variants,
     Export,
     Edit,
     Shot,
@@ -27,6 +28,18 @@ pub enum Command {
     Lint,
     Highlighted,
     Shaders,
+    Setup,
+    Sync,
+    Login,
+    Logout,
+    Push,
+    Pull,
+    Live,
+    /// Not in the help: the viewer runs it.
+    Follow,
+    Share,
+    Online,
+    Keys,
     Version,
 }
 
@@ -58,6 +71,10 @@ pub struct Args {
     pub area: Option<String>,
     /// The command is about what the person highlighted in the viewer.
     pub highlight: bool,
+    /// The layers of a conflict that stay as they are here, and those that go as they are online:
+    /// ids with commas, or `all`.
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
     /// What the agent goes by in the viewer.
     pub who: Option<String>,
 }
@@ -83,13 +100,25 @@ fn command(word: &str) -> Option<Command> {
         "l" | "lint" => Command::Lint,
         "h" | "highlighted" | "highlight" => Command::Highlighted,
         "g" | "shaders" | "shader" => Command::Shaders,
+        "setup" => Command::Setup,
+        "sync" => Command::Sync,
+        "login" => Command::Login,
+        "logout" => Command::Logout,
+        "push" => Command::Push,
+        "pull" => Command::Pull,
+        "live" => Command::Live,
+        "follow" => Command::Follow,
+        "share" => Command::Share,
+        "online" => Command::Online,
+        "keys" | "key" => Command::Keys,
+        "v" | "variants" | "variant" => Command::Variants,
         "help" => Command::Help,
         "version" => Command::Version,
         _ => return None,
     })
 }
 
-const COMMANDS: [&str; 20] = ["highlighted", "components", "pages", "tree", "find", "show", "tokens", "fonts", "shaders", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "help"];
+const COMMANDS: [&str; 31] = ["highlighted", "components", "variants", "pages", "tree", "find", "show", "tokens", "fonts", "shaders", "lint", "new", "export", "edit", "shot", "team", "brief", "done", "ws", "open", "setup", "sync", "login", "logout", "push", "pull", "live", "share", "online", "keys", "help"];
 
 /// The error for a command there is not, with the one that was probably meant.
 fn unknown(word: &str) -> String {
@@ -104,9 +133,15 @@ fn unknown(word: &str) -> String {
         "view" | "watch" => "open",
         "marked" | "selection" | "selected" | "focus" => "highlighted",
         "finish" => "done",
+        "upload" | "publish" | "deploy" | "commit" => "push",
+        "download" | "clone" | "fetch" => "pull",
+        "signin" | "auth" => "login",
+        "whoami" | "name" | "config" => "setup",
+        "merge" | "resolve" => "push",
+        "cloud" | "remote" | "status" => "online",
         "effects" | "presets" | "glsl" => "shaders",
         "film" | "record" | "gif" | "video" | "animate" | "play" => return "to see what moves: fastpencil shot <node> --film 8 -o <file.png>, or press P in the viewer".into(),
-        op @ ("set" | "use" | "mv" | "move" | "dup" | "rm" | "delete" | "remove" | "component" | "token" | "update" | "apply") => {
+        op @ ("set" | "use" | "mv" | "move" | "dup" | "vary" | "pick" | "rm" | "delete" | "remove" | "component" | "token" | "update" | "apply") => {
             return format!("unknown command \"{op}\"; what changes a design goes in edit: fastpencil edit 'set \"Title\" text=\"Hello\"'");
         }
         "undo" => return "there is no undo: set back what changed, or take the copy you made of the file".into(),
@@ -125,7 +160,7 @@ const ON_MARKS: [Command; 6] = [Command::Edit, Command::Tree, Command::Show, Com
 const DRAWS: [Command; 2] = [Command::Edit, Command::Shot];
 
 /// The flags, and the commands each is for where it is not for all.
-const FLAGS: [(&str, &[Command]); 24] = [
+const FLAGS: [(&str, &[Command]); 26] = [
     ("--highlight", &ON_MARKS),
     ("--highlighted", &ON_MARKS),
     ("-w", &[]),
@@ -147,6 +182,8 @@ const FLAGS: [(&str, &[Command]); 24] = [
     ("--css", &[Command::Tokens]),
     ("--tailwind", &[Command::Tokens]),
     ("--all", &[Command::Export, Command::Edit]),
+    ("--mine", &[Command::Push, Command::Pull]),
+    ("--theirs", &[Command::Push, Command::Pull]),
     ("--help", &[]),
     ("--version", &[]),
     ("--out", &[Command::Export, Command::Edit, Command::Shot]),
@@ -192,6 +229,8 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--from" => args.from = Some(value("--from")?.into()),
             "--in" => args.area = Some(value("--in")?),
             "--as" => args.who = Some(value("--as")?),
+            "--mine" => args.mine = Some(value("--mine")?),
+            "--theirs" => args.theirs = Some(value("--theirs")?),
             "--type" => args.kind = Some(value("--type")?),
             "--to" => args.to = Some(value("--to")?),
             "-o" | "--out" => args.out = Some(value("-o")?.into()),
@@ -247,7 +286,7 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
         }
         return Err(format!("{flag} goes with {}", named.join(", ")));
     }
-    let one = matches!(args.command, Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint | Command::Find | Command::Components | Command::Tokens | Command::Fonts | Command::New | Command::Shaders);
+    let one = matches!(args.command, Command::Tree | Command::Show | Command::Shot | Command::Brief | Command::Done | Command::Lint | Command::Find | Command::Components | Command::Tokens | Command::Variants | Command::Fonts | Command::New | Command::Shaders);
     if one && args.rest.len() > 1 {
         return Err(format!("this takes one name and got {}: put quotes around one that has spaces, as \"{}\"", args.rest.len(), args.rest.join(" ")));
     }
@@ -261,6 +300,13 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Args, String> {
 }
 
 impl Args {
+    /// What whoever runs this goes by: as told, or the program it runs in.
+    pub fn goes_by(&self) -> String {
+        let named = || std::env::var("FASTPENCIL_AS").ok();
+        let said = |name: &String| !name.trim().is_empty();
+        self.who.clone().filter(said).or_else(|| named().filter(said)).unwrap_or_else(|| fastpencil_core::live::host().to_owned())
+    }
+
     /// Tells a viewer that this agent was at a design, and which layers it touched.
     pub fn tell(&self, state: State, file: &std::path::Path, area: Option<&str>, layers: Vec<String>) {
         // The tests of this crate work on files of their own, which are no news to a viewer.
@@ -268,10 +314,7 @@ impl Args {
             return;
         }
         let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
-        let named = || std::env::var("FASTPENCIL_AS").ok();
-        let said = |name: &String| !name.trim().is_empty();
-        let who = self.who.clone().filter(said).or_else(|| named().filter(said)).unwrap_or_else(|| fastpencil_core::live::host().to_owned());
-        Event::new(state, file, who, area.map(str::to_owned), layers).tell();
+        Event::new(state, file, self.goes_by(), area.map(str::to_owned), layers).tell();
     }
 }
 

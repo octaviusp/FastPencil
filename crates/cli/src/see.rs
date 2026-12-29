@@ -8,7 +8,7 @@ use fastpencil_core::select::{self, Outline};
 use fastpencil_core::{FigFile, ascii};
 
 use crate::args::Args;
-use crate::json::Json;
+use fastpencil_core::json::Json;
 use crate::load;
 use crate::ui::{Ui, clip, table};
 

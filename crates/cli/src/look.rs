@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use fastpencil_core::components::{self, Component};
 use fastpencil_core::page::{self, Kind};
 use fastpencil_core::select::{self, Outline, RecordId, fold};
-use fastpencil_core::{FigFile, tokens};
+use fastpencil_core::{FigFile, tokens, variants as versions};
 
 use crate::args::Args;
-use crate::json::Json;
+use fastpencil_core::json::Json;
 use crate::load;
 use crate::ui::{Ui, clip, table};
 
@@ -523,6 +523,56 @@ pub fn tree(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<
         let mut facts = String::new();
         for b in trees.iter().flatten() {
             line(b, ui, &mut facts, out);
+        }
+    }
+    Ok(())
+}
+
+/// Every group of variants whose title or place has the query in it: what there is to pick, and
+/// what is shown.
+pub fn variants(args: &Args, paths: &[PathBuf], ui: Ui, out: &mut String) -> Result<(), String> {
+    struct Shown {
+        place: String,
+        group: versions::Group,
+    }
+    let query = args.rest.first().map(String::as_str);
+    let of = |file: &FigFile| {
+        let variables = page::variables(file);
+        let mut all = Vec::new();
+        for at in 0..file.doc.index.pages.len() {
+            let page = page::build(file, &variables, at)?;
+            all.extend(versions::groups(&page).into_iter().map(|group| Shown { place: versions::place(&page, &group), group }));
+        }
+        all.retain(|shown| matches(query, &format!("{}/{}", shown.place, shown.group.title)));
+        Ok(all)
+    };
+    let found = load::each(paths, of)?;
+    if args.json {
+        let choice = |group: &versions::Group, at: usize| {
+            let choice = &group.choices[at];
+            Json::Object(vec![("id", Json::text(select::id(choice.guid))), ("name", Json::text(&choice.option)), ("note", Json::text(&choice.note)), ("shown", Json::Bool(at == group.shown))])
+        };
+        let group = |shown: &Shown| {
+            let choices = (0..shown.group.choices.len()).map(|at| choice(&shown.group, at)).collect();
+            Json::Object(vec![("title", Json::text(&shown.group.title)), ("in", Json::text(&shown.place)), ("variants", Json::List(choices))])
+        };
+        let files = paths.iter().zip(&found).map(|(path, groups)| Json::Object(vec![("file", Json::text(path.display().to_string())), ("groups", Json::list(groups, group))]));
+        Json::List(files.collect()).write(out);
+        out.push('\n');
+        return Ok(());
+    }
+    if found.iter().all(Vec::is_empty) {
+        out.push_str("no variants: make one with edit 'vary \"<node>\" \"<its name>\" key=value'\n");
+        return Ok(());
+    }
+    for (path, groups) in paths.iter().zip(&found).filter(|(_, groups)| !groups.is_empty()) {
+        out.push_str(&ui.bold(&load::name(path)));
+        out.push('\n');
+        for Shown { place, group } in groups {
+            let _ = write!(out, "  {}", group.title);
+            ui.dim_onto(&format!("  in {place}\n"), out);
+            let rows: Vec<Vec<String>> = group.choices.iter().enumerate().map(|(at, choice)| vec![if at == group.shown { "*" } else { " " }.into(), choice.option.clone(), select::id(choice.guid), choice.note.clone()]).collect();
+            table(out, "    ", &rows, ui);
         }
     }
     Ok(())

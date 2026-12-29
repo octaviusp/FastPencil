@@ -935,6 +935,20 @@ pub fn build_apart(file: &FigFile, page: &Page, glyphs: &mut Glyphs, apart: &[u3
     build.scene
 }
 
+/// What the primitives of a cut cover, on the page as drawn.
+pub fn placed(scene: &Scene, cut: &Cut) -> [f32; 4] {
+    if let What::Layer(layer) = &cut.what {
+        return layer.rect;
+    }
+    let boxes = scene.prims[cut.prims.start as usize..cut.prims.end as usize].iter().map(|prim| {
+        let ([a, b, c, d], [x, y]) = (prim.matrix, prim.offset);
+        let rect = Rect::new(prim.rect[0].into(), prim.rect[1].into(), prim.rect[2].into(), prim.rect[3].into());
+        Affine::new([a, b, c, d, x, y].map(f64::from)).transform_rect_bbox(rect)
+    });
+    let whole = boxes.reduce(|a, b| a.union(b)).unwrap_or_default();
+    [whole.x0 as f32, whole.y0 as f32, whole.x1 as f32, whole.y1 as f32]
+}
+
 pub struct Laid {
     pub lines: Vec<LaidLine>,
     pub width: f64,

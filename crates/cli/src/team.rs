@@ -9,7 +9,7 @@ use fastpencil_core::select::{self, Outline, fold};
 use fastpencil_core::{FigFile, edit, file};
 
 use crate::args::Args;
-use crate::json::Json;
+use fastpencil_core::json::Json;
 use crate::ui::{Ui, table};
 use crate::{load, look, see};
 

@@ -36,6 +36,11 @@ impl Viewer {
         // It goes on the page, which a board that plays covers.
         self.quit();
         self.mouse = (x, y);
+        if self.over_panel(x, y) {
+            // There it is something to show the agent.
+            self.away();
+            return true;
+        }
         let pointer = Point::new(x, y);
         if let Some(at) = self.carries.iter().position(|carry| carry.phase == Phase::Held) {
             let aimed = self.doc().map(|doc| carry::aim(doc, self.to_page(x, y), mods.option));
@@ -79,6 +84,10 @@ impl Viewer {
             return self.fail("Nothing to place: drop a picture, a video or a .fig file");
         }
         let paths = |item: &Item| if let [Source::File(path), ..] = &item[..] { Some(path.clone()) } else { None };
+        if self.over_panel(x, y) {
+            let files: Vec<PathBuf> = items.iter().filter_map(paths).collect();
+            return if files.is_empty() { self.fail("Drop files here, or put this on the canvas") } else { self.attach(&files) };
+        }
         let designs: Vec<PathBuf> = items.iter().filter_map(paths).filter(|path| is_design(path)).collect();
         if !designs.is_empty() {
             return designs.iter().for_each(|path| self.open(path));
@@ -204,7 +213,10 @@ impl Viewer {
                         self.sent.remove(at);
                     }
                     match done {
-                        Ok(done) => self.keep(done),
+                        Ok(done) => {
+                            self.changed_here(done.file());
+                            self.keep(done);
+                        }
                         Err(error) => {
                             // It shows where it is not: the file has the last word.
                             self.docs.iter_mut().filter(|doc| doc.path == file).for_each(|doc| doc.reread(&self.gpu));
@@ -213,6 +225,7 @@ impl Viewer {
                     }
                 }
                 News::Put(number, Ok(done)) => {
+                    self.changed_here(done.file());
                     self.keep(done.clone());
                     self.landed.push((number, done));
                 }
@@ -220,12 +233,27 @@ impl Viewer {
                     self.carries.iter_mut().filter(|carry| carry.number == number).for_each(|carry| carry.turn(Phase::Refused));
                     self.fail(error);
                 }
-                News::Undone(Ok(done)) => self.say(match done {
+                News::Picked(to, done) => {
+                    self.option_picked(to, done.is_ok());
+                    match done {
+                        Ok(done) => {
+                            self.changed_here(done.file());
+                            self.keep(done);
+                        }
+                        Err(error) => self.fail(format!("Could not show it: {error}")),
+                    }
+                    self.refresh();
+                }
+                News::Undone(Ok(done)) => {
+                    self.changed_here(done.file());
+                    self.say(match done {
                     Done::Put { layers, .. } if layers.len() > 1 => "Took them out again",
                     Done::Put { .. } => "Took it out again",
                     Done::Filled { .. } => "Put back what it had",
                     Done::Moved { .. } => "Moved back",
-                }),
+                    Done::Picked { .. } => "Back to the variant before",
+                    });
+                }
                 News::Undone(Err(error)) => self.fail(format!("Could not undo: {error}")),
             }
         }
@@ -240,7 +268,7 @@ impl Viewer {
             let nodes: Vec<u32> = match &done {
                 Done::Put { layers, .. } => layers.iter().filter_map(|&layer| doc.place(layer)).collect(),
                 Done::Filled { layer, after, .. } => doc.place(*layer).filter(|_| edit::record(&doc.file, *layer).as_ref() == Some(after)).into_iter().collect(),
-                Done::Moved { .. } => continue,
+                Done::Moved { .. } | Done::Picked { .. } => continue,
             };
             if nodes.is_empty() {
                 // It is in the next version, unless its page is no longer shown.

@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates
+crates/web/dist
+**/target
+!docs/inter.woff2
+!docs/favicon.svg

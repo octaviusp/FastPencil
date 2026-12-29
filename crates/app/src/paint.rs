@@ -256,6 +256,7 @@ fn marks(viewer: &Viewer, ui: &mut Ui<Action>) {
         ui.ring(corners(rect), 0.0, 1.0, BONE, ALL);
     }
     over::highlighted(viewer, doc, ui, view);
+    crate::variants::around(viewer, doc, ui, view);
     work(viewer, doc, ui);
     // What floats is over all that is on the page, the agents too.
     if let Some(rect) = doc.selected().filter(|_| viewer.marquee().is_none() && viewer.carries.is_empty() && doc.lift.is_none()) {
@@ -398,6 +399,8 @@ pub fn tool(ui: &mut Ui<Action>, icon: Icon, text: &str, (x, middle): (f32, f32)
         ui.fill(area, INNER, OVER, ALL);
     }
     ui.icon(icon, (x + 18.0, middle), 14.0, color, ALL);
-    ui.text(text, x + 33.0, middle, 12.5, false, color, width - 43.0, ALL);
+    if width > 43.0 {
+        ui.text(text, x + 33.0, middle, 12.5, false, color, width - 43.0, ALL);
+    }
     ui.hit(area, action);
 }

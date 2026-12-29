@@ -5,7 +5,8 @@
 //! `press x y`, `pull x y` and `release` for a drag that stops on the way,
 //! `wheel dx dy`, `pinch f x y`, `move x y`, `key cmd+k`, `type words`, `shot path`. To see edits
 //! come in, `wait ms` follows what agents do meanwhile and `snap path` saves that very moment,
-//! `film folder seconds` all of them. `size w h scale` is the window's.
+//! `film folder seconds` all of them, and
+//! `answer` waits for the agents of the panel. `size w h scale` is the window's.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,9 +16,10 @@ use objc2_metal::{MTLCommandBuffer, MTLCommandQueue, MTLStorageMode, MTLTextureU
 
 use crate::gpu::{self, Gpu};
 use crate::images::Pixels;
+use crate::online::Online;
 use crate::paint::{Loader, Painter};
 use crate::reader::Reader;
-use crate::viewer::{Key, Mods, Viewer};
+use crate::viewer::{Key, Mods, Talk, Viewer};
 
 struct Stage {
     viewer: Viewer,
@@ -80,7 +82,7 @@ impl Stage {
         while start.elapsed() < Duration::from_millis(400) {
             self.loader.take(&mut self.viewer);
             // The start screen is found on another thread, and what is dropped is put there by one.
-            if self.viewer.active.is_none() || !self.viewer.carries.is_empty() {
+            if self.viewer.active.is_none() || !self.viewer.carries.is_empty() || self.viewer.talk.works() || self.viewer.option_age() < 1.0 {
                 self.viewer.follow();
             }
             self.viewer.animate();
@@ -113,6 +115,8 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
     let mut viewer = Viewer::new(Gpu::new()?);
     viewer.resized(1440.0, 900.0, 2.0);
     viewer.reader = Some(Reader::new(|| {}));
+    viewer.online = Some(Online::new(|| {}));
+    viewer.talk = Talk::new(|| {});
     viewer.calm = std::env::var_os("FASTPENCIL_CALM").is_some();
     viewer.list = fastpencil_core::highlight::path();
     viewer.tail = fastpencil_core::live::folder().map(|folder| Tail::new(folder.join("live")));
@@ -175,9 +179,24 @@ pub fn run(file: &Path, to: &Path, steps: &str) -> Result<(), String> {
             }
             ("key", _) => {
                 let (key, mods) = key(rest);
-                viewer.key(key, mods);
+                let writes = viewer.palette.is_none() && viewer.talks() && viewer.talk.typing && !mods.command;
+                if !(writes && viewer.write_key(key, mods)) && !writes {
+                    viewer.key(key, mods);
+                }
+            }
+            // In the search or, with none, to the agent; `|` begins another line.
+            ("type", _) if viewer.palette.is_none() && viewer.talks() => {
+                let words = rest.replace('|', "\n");
+                viewer.written(&words, words.encode_utf16().count());
             }
             ("type", _) => viewer.typed(rest),
+            // Until every agent of the panel is done, a minute and a half at most.
+            ("answer", _) => {
+                let start = Instant::now();
+                while stage.viewer.talk.works() && start.elapsed() < Duration::from_secs(90) {
+                    stage.play(Duration::from_millis(50))?;
+                }
+            }
             ("wait", &[ms]) => {
                 stage.play(Duration::from_secs_f64(ms / 1000.0))?;
                 continue;

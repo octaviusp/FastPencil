@@ -33,6 +33,17 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/core/src/workspace.rs` | Named folders of designs, for the CLI and the app |
 | `crates/core/src/lint.rs`, `edit/ops/meant.rs` | What shows wrong in a design, and the words of other tools that errors translate |
 | `crates/core/src/media.rs` | What a picture, GIF or video is and how large, by its first bytes; downloads |
+| `crates/core/src/edit/merge.rs` | Two versions of a design made from one, brought together by record and field |
+| `crates/core/src/pack.rs`, `life.rs` | A page ready to draw elsewhere, as the browser gets it, and how far what moves in it has gone |
+| `crates/core/src/online.rs` | Which designs here are also on a server, and the keys: files of this Mac |
+| `crates/cli/src/online.rs`, `cloud.rs` | Push, pull, live, share and keys; HTTP by the system's curl |
+| `crates/cli/src/sync.rs`, `server.txt` | `setup`, which asks a person's name once, and `sync`, which brings the workspaces. The file has the server this copy of FastPencil is for: empty in one for everybody |
+| `crates/cli/src/clash.rs` | Conflicts of a push: said, decided, and remembered until they are |
+| `crates/server` | The server: one program, one folder. `PROTOCOL.md` is the contract with the CLI and the browser |
+| `crates/web` | The viewer in the browser: WebGL2, and the core's life and poses as WASM |
+| `crates/app/src/online.rs` | The button that pushes, by the CLI, and what follows a live design |
+| `crates/core/src/variants.rs`, `edit/ops/variants.rs` | The versions of a layer and which one shows; `vary` and `pick` |
+| `crates/core/src/project.rs`, `project/` | `AGENTS.md` and the skill that keeps it, written beside the first design of a workspace |
 | `crates/core/src/live.rs` | Tells the viewer who works where |
 | `crates/core/src/highlight.rs`, `cli/src/marked.rs` | What the person highlighted: a list the window writes and `--highlight` reads |
 | `crates/core/src/{components,tokens,select,ascii,code}*` | What the CLI reads and generates. `code/tailwind.rs` turns declarations into classes, `code/cascade.rs` sees that the right one wins; `code/motion.rs`, `paints.rs` and `shaders.rs` take the effects along, with `runtime.js` in the browser |
@@ -41,6 +52,8 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 | `crates/app/src/stage.rs`, `program.metal` | Draws a page: layers drawn apart, what is behind glass, blends, and programs compiled off the main thread |
 | `crates/app/src/life.rs` | What moves on the page shown: how far each hover, press, entrance and loop has gone |
 | `crates/app/src/crew.rs`, `motion.rs`, `bell.rs` | The agents on screen, edits animated as they land, and what wakes the app when an agent works |
+| `crates/app/src/agent/` | Claude Code and Codex in the panel. `claude.rs` and `codex.rs` turn what each prints into one `Said`; `run.rs` is a turn as a process, `chat.rs` what was said and is kept, `prose.rs` its text in lines, `draw.rs` the panel |
+| `crates/app/src/viewer/talk.rs`, `options.rs`, `variants.rs` | What the person does in the panel, and with the list of variants |
 | `crates/app/src/reader.rs`, `doc.rs` | Changed files read on a thread of their own, and the page a tab shows |
 | `crates/app/src/intake.rs`, `carry.rs`, `viewer/hands.rs`, `over.rs` | What the person does by hand: things dropped and pasted, and layers moved. A layer in the hand has a pose of its own (`Doc::lift`) and the file is written once, when it is let go |
 | `crates/app/src/play.rs` | GIFs and videos that play while in view, each on a thread of its own |
@@ -57,7 +70,7 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
 
 - An edit changes only the fields it names. Unknown fields and other entries are copied as bytes.
 - Every op of a script applies or none does. Saves write beside the file, then rename.
-- The app changes a design only for what a person drops, pastes or takes back, through the core's own edit and under the
+- The app changes a design only for what a person drops, pastes, picks among variants or takes back, through the core's own edit and under the
   same lock. Else it makes empty ones, under a name that is free, and workspaces. The CLI holds the folder's lock from its read to its write. `edit --all` runs the script in every file before it saves any, and locks folders in
   sorted order. The workspace list has its own lock.
 - An edit that would leave a component inside itself, or remove one still shown, fails.
@@ -87,7 +100,31 @@ A CLI with which agents design in `.fig` files, and a native viewer where a pers
   still opens in OpenPencil.
 - White is the person, color is an agent, and each agent has marks of its own (dots, lines, cells, rings), so that who draws
   is seen without reading. What still shows marks is not drawn yet. The signal lime means that something is live.
-- No AI or telemetry in the app or the CLI. The network is used only for an address given in `src=` or pasted.
+- No AI or telemetry in the app or the CLI. The panel starts the person's own `claude` or `codex`, only when they send something,
+  in the folder of the design. What they write goes by standard input: never in a command line or a log.
+- An agent of the panel is a process group: stop, closing its chat and quitting end all it started, and `run::guard`
+  does when the app crashes. In tests it is a stand-in,
+  never the real one (`Talk::default`). `FASTPENCIL_CLAUDE` and `FASTPENCIL_CODEX` name other programs, for `--ui`.
+- A line of an agent's stream that nobody knows is passed over: their formats grow. A new agent is a variant of `Host` and a file.
+- What was said is kept in `chats/` of the config folder, for this person alone (0600), and never beside the design.
+- Variants are layers: one shows and the rest are hidden, with a mark in plugin data. Any other editor opens the file. `AGENTS.md` of a
+  project is written once and never over one that is there.
+- With no server, neither the app nor `setup` speaks of being online.
+- The network is used only for an address given in `src=` or pasted, and for the
+  server the person logged in to: by `push`, `pull`, `share`, `online`, `keys`, and by `live` for a design they made live.
+- An edit never waits for the network. Offline all goes on, and the next push takes it.
+- The server never reads a design: it keeps blobs by their SHA-256 and which make each version. It runs on Linux, where
+  there is no CoreText, so the CLI sends every page ready to draw.
+- A push that is not based on the latest version is refused, merged here and sent again. Where both
+  changed the same property, or one removed what the other changed, nothing changes until `--mine` or `--theirs` says
+  which stays; only a live design takes the later one. The base of a design is written after it, never before.
+- Who made something online is the name given in `setup`. The CLI sends it by itself: an agent never has to know it, and
+  no other command asks for it.
+- `sync` writes over no design that was changed here: that is for `push`.
+- An open server (`FASTPENCIL_OPEN=1`) takes the word of whoever reaches it. It answers only under its own address, and a
+  write from another page is refused.
+- A key is never in a command line, a log or an error. It goes over https, or http to this Mac alone.
+- New layers of a design that is online are numbered in a range of its copy, so two copies never give one id.
 
 ## Checks
 
@@ -97,6 +134,10 @@ cargo clippy --workspace --all-targets
 cargo build --release
 python3 -I plugin/fastpencil/scripts/check.py
 python3 -I plugin/fastpencil/scripts/try.py target/release/fastpencil
+python3 -I scripts/try-online.py target/release                  # two people and a real server, 10 s
+crates/web/build.sh && node crates/web/tests/online.mjs target/release a.fig                     # the page on it
+node crates/web/tests/before.mjs target/release                    # a browser that still has OpenPencil
+node crates/web/tests/page.mjs                                   # every state of the page; it says how to start
 target/release/fastpencil-app --ui file.fig out.png "click 600 400; key cmd+k; type button"   # no window
 target/release/fastpencil-app --bench file.fig 8                                                # a window
 ```

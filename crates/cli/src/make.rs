@@ -14,7 +14,7 @@ use fastpencil_core::select::{self, Outline, RecordId, fold};
 use fastpencil_core::{Error, FigFile, workspace};
 
 use crate::args::Args;
-use crate::json::Json;
+use fastpencil_core::json::Json;
 use crate::marked::Marks;
 use crate::{load, see};
 
@@ -472,6 +472,7 @@ pub fn edit(args: &Args, paths: &[PathBuf], marks: &Marks, out: &mut String) -> 
     }
     report(&changed, args.json, out);
     told.extend(missing_fonts(&script));
+    told.extend(crate::online::after_edit(args, paths));
     for told in told {
         if args.json { eprintln!("{told}") } else { out.push_str(&format!("{told}\n")) }
     }

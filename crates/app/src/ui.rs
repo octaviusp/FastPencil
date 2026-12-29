@@ -326,6 +326,20 @@ impl<A> Ui<'_, A> {
         self.canvas(|canvas| canvas.line(&line, x.into(), f64::from(middle + size * 0.355), color, clip));
     }
 
+    /// A line made elsewhere, each of its spans in a color, as strong as `by`.
+    pub fn set_line(&mut self, line: &Line, x: f32, baseline: f32, colors: &[Rgba], by: f32, clip: u32) {
+        let baseline = f64::from(self.whole(baseline));
+        let color = |span: usize| faded(colors.get(span).or(colors.last()).copied().unwrap_or(TEXT), by);
+        if line.glyphs.windows(2).all(|pair| color(pair[0].span) == color(pair[1].span)) {
+            let ink = color(line.glyphs.first().map_or(0, |glyph| glyph.span));
+            return self.canvas(|canvas| canvas.line(line, x.into(), baseline, ink, clip));
+        }
+        for run in line.glyphs.chunk_by(|a, b| a.span == b.span) {
+            let part = Line { glyphs: run.to_vec(), width: line.width, ascent: line.ascent, descent: line.descent };
+            self.canvas(|canvas| canvas.line(&part, x.into(), baseline, color(run[0].span), clip));
+        }
+    }
+
     /// One line centered on `middle`, cut with an ellipsis past `room`; the width it took.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, text: &str, x: f32, middle: f32, size: f32, bold: bool, color: Rgba, room: f32, clip: u32) -> f32 {

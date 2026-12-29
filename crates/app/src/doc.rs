@@ -13,7 +13,7 @@ use fastpencil_core::{FigFile, Result, select};
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use crate::gpu::{Camera, Gpu, Upload};
-use crate::life::{Life, Touch};
+use fastpencil_core::life::{Life, Touch};
 use crate::motion::{Motion, Still};
 use crate::stage::Moment;
 

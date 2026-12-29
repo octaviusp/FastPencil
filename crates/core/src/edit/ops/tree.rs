@@ -105,6 +105,9 @@ impl Run<'_, '_> {
             return fail("a layer cannot go inside itself");
         }
         let from = self.edit.now(layer.target.guid)?.parent_index().map(|index| index.guid.packed());
+        if from != Some(parent) {
+            self.part(layer.target.guid)?;
+        }
         let place = self.place_among(parent, layer.target.guid, pairs)?;
         if self.has_modes() {
             self.remember(self.modes_resize())?;
@@ -144,6 +147,8 @@ impl Run<'_, '_> {
         let layer = self.inner(node)?;
         let record = self.edit.now(layer.target.guid)?;
         let copy = self.edit.duplicate(layer.target.guid)?;
+        // A copy is a layer of its own, not one more version of what it was copied from.
+        self.write_mark(copy, None)?;
         let copied = Layer { target: copy.into(), ..layer };
         if copied.parent_column.is_none() && !pairs.iter().any(|word| matches!(word.key.as_deref(), Some("x" | "y"))) {
             let right = record.size().map_or(0.0, |size| size.x) + 40.0;
@@ -163,6 +168,7 @@ impl Run<'_, '_> {
         self.settled()?;
         let layer = self.inner(node)?;
         let name = self.name(&layer.target)?;
+        self.leave(layer.target.guid)?;
         self.edit.remove(layer.target.guid)?;
         self.pages = None;
         self.done("rm", layer.target.guid, name);

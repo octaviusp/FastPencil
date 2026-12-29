@@ -42,7 +42,7 @@ It works in Claude Code and Codex. From your next session, start with `/fastpenc
    └──────────── a picture, or "Button" 12:34 in design.fig ◄───────┘
 ```
 
-The file is all they share. Agents change it through the CLI, and so does the app when you drop or paste something. Nothing leaves your Mac: there is no server, no account and no AI inside. The network is used only to fetch a picture whose address you or your agent gave.
+The file is all they share. Agents change it through the CLI, and so does the app when you drop or paste something. FastPencil sends no design anywhere unless you push it to [a server of your own](#online): there is no account. The app has no AI of its own either: the panel runs the Claude Code or Codex you have, which sends what it reads to its maker, as it does in a terminal. Else the network is used only to fetch a picture whose address you or your agent gave.
 
 ## In the window
 
@@ -64,6 +64,61 @@ fastpencil edit --highlight 'radius=12'        # every highlighted layer, in wha
 ```
 
 It also takes things out from the command line: `fastpencil export` writes React, Tailwind 4, HTML or PNG, one layer or every component at once.
+
+## Claude Code and Codex, beside the canvas
+
+Click the logo of either at the top right (`⌘L`) and say what you want. It opens in the folder of that design, as if you had started it there in a terminal, and you watch it draw.
+
+- **Each design has its own chats**, as tabs: one with Claude Code, one with Codex, or several of each. They are there the next time you open it.
+- **It knows what you see**: the page, what you picked, what you highlighted and which variant shows. "Make this calmer" is enough.
+- **You see how it goes**: its plan as a list, what it is doing, its hand on the canvas. A layer it names is a link to it. Write while it works and that goes next; `⌘.` stops it.
+- Drop a file on the panel or paste a picture to show it something. The terminal button copies the line that goes on with the same conversation there.
+
+**It runs without asking for permission**, with `--dangerously-skip-permissions` or its like in Codex: it can change any file you can. It uses your own program, account and settings. Agents in your own terminal work as always, at the same time.
+
+## Variants
+
+Ask for "three versions of this title". They land in the same place, and a list at the left switches between them: click one, or `↑` `↓`, and the screen changes in place. `Tab` goes to the next list, `V` hides it, `⌘Z` goes back. Exports, pictures and the page online show the one you picked.
+
+```bash
+fastpencil -f shop.fig edit 'vary "Home/Hero" "Longer title" note="Recommended"'
+fastpencil -f shop.fig variants
+```
+
+## A project learns
+
+```text
+shop/
+  shop.fig
+  AGENTS.md              what it is for, its taste, what works, what not to repeat
+  .agents/skills/learn   when a task teaches something, how to write it down
+```
+
+`fastpencil ws new shop` makes it, and so does your first message in the panel in a workspace that has none, unless its folder is a git repository. Agents read `AGENTS.md` before they design, and add a line when you correct them or pick a variant. It is yours to edit. One that is there already is never touched.
+
+## Online
+
+**Optional**: skip it and your designs stay on your Mac. With a server of your own, press **Push online** or run `fastpencil push`, and the design opens in any browser, drawn on the GPU as on your Mac. Your agent knows how: `/fastpencil:cloud`.
+
+```bash
+fastpencil login https://design.example.com     # your server, once; it asks for a key
+fastpencil -f shop.fig push                     # prints the address
+fastpencil -f shop.fig live                     # or: every edit goes up as it is made
+fastpencil -f shop.fig share                    # a link to look, for whoever has no key
+fastpencil pull shop                            # a teammate gets the file, and pushes back
+```
+
+Two people, or their agents, can change the same design at once. What each changed is brought together layer by layer and property by property. Where both changed the very same thing, `push` stops, shows what each did, and changes nothing until you or your agent say which stays: `push --mine 1:606 --theirs 1:610`. In a `live` design the later one wins.
+
+The server is one program and one folder, for you to run:
+
+```bash
+export FASTPENCIL_URL=https://design.example.com FASTPENCIL_ADMIN_KEY=$(openssl rand -hex 32)
+docker compose up -d                            # keep the key: you log in with it
+fastpencil keys new ana                         # a key for each person or agent: view, edit or admin
+```
+
+It speaks plain HTTP on port 8080, for a proxy with a certificate in front. Behind a VPN, `FASTPENCIL_OPEN=1` takes no keys, and `fastpencil setup "Ana" https://design.example.com` is all each person runs. Put your address in `crates/cli/src/server.txt` before you build, and `fastpencil setup` alone will do. `docker compose exec fastpencil fastpencil-server backup /data/backup` copies all it keeps while it runs; take that copy to another machine. What it stores and answers is in [PROTOCOL.md](crates/server/PROTOCOL.md).
 
 ## Effects and motion
 
@@ -120,11 +175,11 @@ We did not time pen.dev. Method, spread and limits: [BENCHMARKS.md](BENCHMARKS.m
 
 ## Skills
 
-`/fastpencil` is the playbook. 18 more cover components, layout, type, color, accessibility, writing, review and the web. Claude Code gets them all; in Codex, `fastpencil` leads to the others. See [the plugin](plugin/fastpencil/README.md).
+`/fastpencil` is the playbook. 19 more cover working online, components, layout, type, color, accessibility, writing, review and the web. Claude Code gets them all; in Codex, `fastpencil` leads to the others. See [the plugin](plugin/fastpencil/README.md).
 
 ## What it does not do
 
-Editing by hand, multiplayer over a network, prototypes, SVG import, and making variants or vector paths. The same file opens in OpenPencil for those. It runs on macOS with Apple silicon only.
+Editing by hand or in the browser, prototypes, SVG import, vector paths, and variants or properties of a component. The same file opens in OpenPencil for those. It runs on macOS with Apple silicon only.
 
 ## Credits and licenses
 

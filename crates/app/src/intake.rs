@@ -61,11 +61,13 @@ pub enum Done {
     /// A layer's record as it was, and as it became.
     Filled { file: PathBuf, layer: u64, before: Vec<u8>, after: Vec<u8> },
     Moved { file: PathBuf, shifts: Vec<Shift> },
+    /// One variant shows in place of another.
+    Picked { file: PathBuf, from: u64, to: u64 },
 }
 
 impl Done {
     pub fn file(&self) -> &Path {
-        let (Self::Put { file, .. } | Self::Filled { file, .. } | Self::Moved { file, .. }) = self;
+        let (Self::Put { file, .. } | Self::Filled { file, .. } | Self::Moved { file, .. } | Self::Picked { file, .. }) = self;
         file
     }
 }
@@ -76,6 +78,8 @@ pub enum News {
     Put(u64, Result<Done, String>),
     /// The file, and what became of moving layers in it.
     Moved(PathBuf, Result<Done, String>),
+    /// The variant picked, and what became of that.
+    Picked(u64, Result<Done, String>),
     Undone(Result<Done, String>),
 }
 
@@ -141,6 +145,15 @@ impl Intake {
             let _turn = turn.lock();
             let done = shift(&file, &shifts).map(|()| Done::Moved { file: file.clone(), shifts });
             tell(News::Moved(file, done));
+        });
+    }
+
+    /// Shows a variant in place of the one that shows.
+    pub fn pick(&self, file: &Path, from: u64, to: u64) {
+        let (file, turn) = (file.to_owned(), Arc::clone(&self.turn));
+        self.work(move |tell| {
+            let _turn = turn.lock();
+            tell(News::Picked(to, pick(&file, to).map(|()| Done::Picked { file, from, to })));
         });
     }
 
@@ -310,7 +323,21 @@ fn place(design: &mut FigFile, shifts: &[Shift]) -> Result<(), String> {
     edit::run(design, &script).map(|_| ()).map_err(|error| error.to_string())
 }
 
+fn pick(file: &Path, to: u64) -> Result<(), String> {
+    let told = |error: fastpencil_core::Error| error.to_string();
+    let _lock = lock(file).map_err(told)?;
+    let mut design = FigFile::open_to_edit(file).map_err(told)?;
+    if design.doc.index.find(to).is_none() {
+        return Err("it is gone from the design".into());
+    }
+    edit::run(&mut design, &format!("pick {}", guid_string(to))).map_err(told)?;
+    design.save(file).map_err(told)
+}
+
 fn undo(done: &Done) -> Result<(), String> {
+    if let Done::Picked { file, from, .. } = done {
+        return pick(file, *from);
+    }
     let told = |error: fastpencil_core::Error| error.to_string();
     let file = done.file();
     let _lock = lock(file).map_err(told)?;
@@ -331,9 +358,24 @@ fn undo(done: &Done) -> Result<(), String> {
             let back: Vec<Shift> = shifts.iter().map(|&Shift { layer, from, to }| Shift { layer, from: to, to: from }).collect();
             place(&mut design, &back)?;
         }
+        Done::Picked { .. } => {}
         Done::Filled { layer, before, after, .. } => edit::put_back(&mut design, *layer, after, before).map_err(told)?,
     }
     design.save(file).map_err(told)
+}
+
+/// Puts a picture off the clipboard in a file, for a program that takes only those.
+pub fn kept(bytes: &[u8]) -> Option<PathBuf> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let png = images::decode(bytes, 4096).and_then(|mut pixels| images::png(&mut pixels))?;
+    let to = std::env::temp_dir().join(format!("fastpencil-{}.png", &media::sha256(&png)[..16]));
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to) {
+        Ok(mut file) => file.write_all(&png).ok()?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    Some(to)
 }
 
 /// The things a text names, each a line: addresses, and files by their whole path.

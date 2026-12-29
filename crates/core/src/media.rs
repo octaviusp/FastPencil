@@ -42,6 +42,19 @@ pub struct Media {
 /// What a script names after `src=`, read before the design is.
 pub type Shelf = BTreeMap<String, Result<Media, String>>;
 
+impl Kind {
+    /// As the web names it.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Video => "video/mp4",
+        }
+    }
+}
+
 impl Media {
     pub fn new(bytes: Vec<u8>) -> Result<Self, Refused> {
         let no = |says: String| Refused { says, picture: false };
@@ -59,6 +72,26 @@ impl Media {
         let hash: String = self.hash.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("{}/{hash}", if self.kind == Kind::Video { "videos" } else { "images" })
     }
+}
+
+/// The SHA-256 of some bytes, in hexadecimal.
+pub fn sha256(bytes: &[u8]) -> String {
+    use std::ffi::{c_int, c_void};
+    unsafe extern "C" {
+        /// Of libSystem, as below. The context is 104 bytes, of words of 32 bits.
+        fn CC_SHA256_Init(context: *mut c_void) -> c_int;
+        fn CC_SHA256_Update(context: *mut c_void, data: *const u8, length: u32) -> c_int;
+        fn CC_SHA256_Final(digest: *mut u8, context: *mut c_void) -> c_int;
+    }
+    let (mut context, mut digest) = ([0u64; 32], [0u8; 32]);
+    let context = context.as_mut_ptr().cast();
+    // SAFETY: the context has room and is begun first; each piece's length fits in 32 bits.
+    unsafe {
+        CC_SHA256_Init(context);
+        bytes.chunks(1 << 30).for_each(|piece| _ = CC_SHA256_Update(context, piece.as_ptr(), piece.len() as u32));
+        CC_SHA256_Final(digest.as_mut_ptr(), context);
+    }
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn sha1(bytes: &[u8]) -> [u8; 20] {
@@ -340,6 +373,11 @@ pub(crate) mod tests {
             a_box(b"trak", &[a_box(b"tkhd", &head), a_box(b"mdia", &a_box(b"hdlr", &[&[0; 8][..], kind, &[0; 12]].concat()))].concat())
         };
         [a_box(b"ftyp", b"isom\0\0\0\0"), a_box(b"free", &[0; 9]), a_box(b"mdat", &[7; 50]), a_box(b"moov", &[track(b"soun", 0, 0), track(b"vide", wide, tall)].concat())].concat()
+    }
+
+    #[test]
+    fn a_hash_is_the_one_all_know() {
+        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     #[test]

@@ -25,10 +25,12 @@ def grammar(text):
         if line and not line.startswith(" "):
             section, current = line.strip(), ""
             continue
-        if section not in ("LOOK", "HIGHLIGHTED", "MAKE", "TOGETHER", "MANAGE"):
+        if section not in ("LOOK", "HIGHLIGHTED", "MAKE", "TOGETHER", "MANAGE", "ONLINE"):
             continue
         head = re.match(r"  (\w)  (\w+)(.*?)(?:\s{2,}|$)", line)
-        sub = re.match(r"\s{5}(ws \w+)(.*?)(?:\s{2,}|$)", line)
+        if section == "ONLINE":  # these have no letter
+            head = re.match(r"  (?=(\w+))(\w+)(.*?)(?:\s{2,}|$)", line)
+        sub = re.match(r"\s{5}((?:ws|keys) \w+)(.*?)(?:\s{2,}|$)", line)
         if head:
             short, current, rest = head.groups()
             alias[short] = alias[current] = current
@@ -41,7 +43,7 @@ def grammar(text):
             found += [(f,) for f in re.findall(r"(?<!\S)(--?[a-z]+)", rest if head or sub else "")]
             commands[current]["flags"] |= {f for group in found for f in group if f}
     ops_block = text.split("EDIT OPS", 1)[1].split("\nNODES", 1)[0]
-    ops = set(re.findall(r"^  (set|new|use|component|mv|dup|token|rm)\b", ops_block, re.M))
+    ops = set(re.findall(r"^  (set|new|use|component|mv|dup|vary|pick|token|rm)\b", ops_block, re.M))
     types = set(re.search(r"new <([\w|]+)>", ops_block).group(1).split("|")) | set(re.findall(r"^  new (image)\b", ops_block, re.M))
     for name in re.search(r"--highlight\s+with ([\w, ]+):", text).group(1).replace(" and ", ", ").split(", "):
         commands[name]["flags"].add("--highlight")
@@ -105,7 +107,11 @@ def check_ops(script, g):
                 yield f"{verb} needs a node: {op!r}"
                 continue
             pairs = rest[1:]
-            if verb in ("component", "rm") and pairs:
+            if verb in ("vary", "pick") and pairs and "=" not in re.sub(r'"[^"]*"', "", pairs[0]):
+                pairs = pairs[1:]  # what the version is called
+            if verb == "vary":
+                pairs = [pair for pair in pairs if pair.split("=")[0] not in ("title", "note", "now")]
+            if verb in ("component", "pick", "rm") and pairs:
                 yield f"{verb} takes no properties: {op!r}"
         for pair in pairs:
             match = re.fullmatch(r'("[^"]+"|[A-Za-z]+)=(.*)', pair, re.S)
@@ -140,10 +146,10 @@ def check_command(args, stdin, g):
     if not name:
         yield f"unknown command {word!r}"
         return
-    if name == "ws" and args and f"ws {args[0]}" in g["commands"]:
-        name = f"ws {args.pop(0)}"
+    if name in ("ws", "keys") and args and f"{name} {args[0]}" in g["commands"]:
+        name = f"{name} {args.pop(0)}"
     spec = g["commands"][name]
-    valued = {"-d", "--type", "--to", "-o", "--scale", "--in", "--from", "--bg", "--as", *MOMENT}
+    valued = {"-d", "--type", "--to", "-o", "--scale", "--in", "--from", "--bg", "--as", "--mine", "--theirs", *MOMENT}
     positional, seen = [], {}
     while args:
         arg = args.pop(0)
@@ -179,7 +185,7 @@ def check_command(args, stdin, g):
             yield from check_ops(f"set * {script}" if bare else script, g)
         return
     required = len(re.findall(r"<[\w.]+>", re.sub(r"\[[^\]]*\]|-o <[^>]+>", "", usage)))
-    most = required + len(re.findall(r"\[(?!-)[^\]]+\]", usage))
+    most = required + len(re.findall(r"\[(?!-)", usage))
     if "--all" in seen or "--highlight" in seen:
         required = most = 0
     elif "..." in usage:

@@ -1,0 +1,28 @@
+[package]
+name = "fastpencil-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "FastPencil online: designs, versions and keys in one binary and one folder. PROTOCOL.md is the contract."
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "matched-path", "query"] }
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.4"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "sync", "time", "io-util"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[lints]
+workspace = true

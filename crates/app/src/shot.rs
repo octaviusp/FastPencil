@@ -11,7 +11,7 @@ use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLStora
 use crate::doc::bounds;
 use crate::gpu::{self, Camera, Gpu};
 use crate::images::{self, Pixels};
-use crate::life::SETTLED;
+use fastpencil_core::life::SETTLED;
 use crate::stage::{Moment, State};
 
 /// The largest side a texture may have.
@@ -72,6 +72,14 @@ pub fn run(file: &Path, scale: f64, mut wanted: &[&str]) -> Result<(), String> {
         let find = |id: &str| select::find(std::slice::from_ref(page), id).map(|(_, node)| node).map_err(|error| error.to_string());
         let nodes: Vec<u32> = if guid == page.guid { Vec::new() } else { ids.iter().map(|id| find(id)).collect::<Result<_, _>>()? };
         let take = Take { at: set.at, hover: set.hover.map(find).transpose()?, press: set.press.map(find).transpose()? };
+        // What is named is drawn, also when it is a variant that is not shown now.
+        let hidden: Vec<u32> = nodes.iter().flat_map(|&node| page.ancestry(node)).filter(|&node| !page.nodes[node as usize].visible).collect();
+        let shown = (!hidden.is_empty()).then(|| {
+            let mut page = page.clone();
+            hidden.iter().for_each(|&node| page.nodes[node as usize].visible = true);
+            page
+        });
+        let page = shown.as_ref().unwrap_or(page);
         let mut sheet = Sheet::new(&gpu, &file, page, &nodes)?;
         let Some(frames) = set.film else {
             sheet.take(take);

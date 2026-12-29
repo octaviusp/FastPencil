@@ -3,7 +3,6 @@
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -105,7 +104,11 @@ impl Event {
     }
 
     pub fn add(&self, to: &Path) -> std::io::Result<()> {
-        let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(to)?;
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(to)?;
         if file.metadata()?.len() > MOST {
             file.set_len(0)?;
         }

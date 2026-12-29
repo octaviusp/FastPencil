@@ -12,6 +12,7 @@ mod paints;
 mod tokens;
 mod tree;
 mod values;
+mod variants;
 mod words;
 
 use std::collections::HashSet;
@@ -20,6 +21,7 @@ use open_pencil_fig::index::guid_string;
 
 #[cfg(test)]
 pub(super) use follow::out_of_date;
+pub(super) use follow::{Noted, catch_up, same_token};
 pub use values::hex;
 pub use words::{fonts, sources};
 use words::{Op, Word, numbered, ops, starred};
@@ -52,7 +54,7 @@ pub struct Edited {
     pub programs: Vec<crate::shader::Shader>,
 }
 
-const VERBS: [&str; 8] = ["set", "new", "use", "mv", "dup", "component", "token", "rm"];
+const VERBS: [&str; 10] = ["set", "new", "use", "mv", "dup", "vary", "pick", "component", "token", "rm"];
 
 #[cfg(test)]
 thread_local! {
@@ -95,6 +97,28 @@ struct Run<'e, 'f> {
     shelf: &'e Shelf,
 }
 
+impl<'e, 'f> Run<'e, 'f> {
+    fn new(edit: &'e mut Edit<'f>, shelf: &'e Shelf) -> Self {
+        Self {
+            edit,
+            made: Vec::new(),
+            ids: Vec::new(),
+            literal: Vec::new(),
+            fresh: Vec::new(),
+            stirred: false,
+            numerals: None,
+            pages: None,
+            area: None,
+            first_page: None,
+            slants: Vec::new(),
+            programs: Vec::new(),
+            bound: HashSet::new(),
+            before: None,
+            shelf,
+        }
+    }
+}
+
 /// Runs a script of ops. The file changes in memory only, and an error leaves the caller to drop it.
 pub fn run(file: &mut FigFile, script: &str) -> Result<Vec<Made>> {
     Ok(run_in(file, script, None)?.made)
@@ -129,25 +153,10 @@ pub fn run_with(file: &mut FigFile, script: &str, given: &Given) -> Result<Edite
     if !given.marked.is_empty() && !ops.iter().any(named) {
         return fail("say * for each highlighted layer, as in set * radius=8, or give only the keys: radius=8");
     }
-    let ties = ops.iter().any(|op| matches!(op.words[0].value.as_str(), "use" | "mv" | "component" | "dup") || op.words.iter().any(|word| word.prop));
+    let ties = ops.iter().any(|op| matches!(op.words[0].value.as_str(), "use" | "mv" | "component" | "dup" | "vary") || op.words.iter().any(|word| word.prop));
     let before = if ties { edit.knots() } else { HashSet::new() };
-    let mut run = Run {
-        edit: &mut edit,
-        made: Vec::new(),
-        ids: Vec::new(),
-        literal: area.map(str::to_owned).into_iter().collect(),
-        fresh: Vec::new(),
-        stirred: false,
-        numerals: None,
-        pages: None,
-        area: None,
-        first_page: None,
-        slants: Vec::new(),
-        programs: Vec::new(),
-        bound: HashSet::new(),
-        before: None,
-        shelf: &given.shelf,
-    };
+    let mut run = Run::new(&mut edit, &given.shelf);
+    run.literal.extend(area.map(str::to_owned));
     if let Some(area) = area {
         run.area = Some(run.own(area)?.target.guid);
     }
@@ -255,6 +264,10 @@ impl Run<'_, '_> {
             ("mv", [page]) if !pairs.is_empty() => self.move_page(page, &pairs),
             ("mv", [node, "in", parent]) => self.move_layer(node, parent, &pairs),
             ("dup", [node]) => self.duplicate(node, &pairs),
+            ("vary", [node]) if !pairs.is_empty() => self.vary(node, None, &pairs),
+            ("vary", [node, option]) => self.vary(node, Some(option), &pairs),
+            ("pick", [node]) if pairs.is_empty() => self.pick(node, None),
+            ("pick", [node, option]) if pairs.is_empty() => self.pick(node, Some(option)),
             ("component", [node]) => self.define(node),
             ("token", [name]) => self.token_op(name, None, &pairs),
             ("token", [name, value]) => self.token_op(name, Some(value), &pairs),
@@ -265,7 +278,7 @@ impl Run<'_, '_> {
 
     /// Notes for the reply what an op did.
     fn done(&mut self, verb: &'static str, guid: u64, name: String) {
-        if matches!(verb, "new" | "use" | "dup") {
+        if matches!(verb, "new" | "use" | "dup" | "vary") {
             self.ids.push(guid);
             self.fresh.push((guid, name.clone()));
         }
@@ -302,6 +315,8 @@ fn misused(verb: &str, words: &[Word]) -> Result<()> {
         "use" => "use <component> in <node> key=value ... \"Prop\"=\"value\"",
         "mv" => "mv <node> in <node> [at=0], or mv <page> at=0",
         "dup" => "dup <node> key=value ...",
+        "vary" => "vary <node> \"<variant>\" [title=\"...\"] [note=\"...\"] key=value ...",
+        "pick" => "pick <node> \"<variant>\"",
         "component" => "component <node>",
         "token" => "token \"<name>\" <value> [<mode>=<value> ...]",
         "rm" => "rm <node>",
@@ -334,7 +349,7 @@ struct Wrong {
 impl Wrong {
     fn lose(&mut self, words: &[Word], made: usize) {
         let verb = words[0].value.as_str();
-        if !matches!(verb, "set" | "mv" | "component" | "token" | "rm") {
+        if !matches!(verb, "set" | "mv" | "pick" | "component" | "token" | "rm") {
             self.from.get_or_insert(made);
         }
         let named = words[1..].iter().filter(|word| match &word.key {

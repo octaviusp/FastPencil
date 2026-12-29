@@ -41,12 +41,14 @@ const KEY: [(&str, &str); 31] = [
     ("name", "title id"),
 ];
 
-const VERB: [(&str, &str); 8] = [
+const VERB: [(&str, &str); 10] = [
     ("set", "update change edit modify style"),
     ("new", "add create make insert frame rect ellipse text page"),
     ("use", "instance place instantiate"),
     ("mv", "move reparent reorder"),
     ("dup", "copy duplicate clone cp"),
+    ("vary", "variant variants variation alternative version option"),
+    ("pick", "switch choose select"),
     ("component", "componentize"),
     ("token", "variable var tokens"),
     ("rm", "delete remove del"),

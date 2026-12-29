@@ -1,11 +1,14 @@
-//! Just enough JSON to print results.
+//! Just enough JSON to print results and to tell a browser what a page is made of.
 
 use std::fmt::Write as _;
 
 pub enum Json {
     Null,
     Bool(bool),
+    /// To hundredths, for a person or an agent to read.
     Number(f64),
+    /// As it is, for a program.
+    Exact(f32),
     Text(String),
     List(Vec<Json>),
     Object(Vec<(&'static str, Json)>),
@@ -31,8 +34,9 @@ impl Json {
             Self::Null => out.push_str("null"),
             Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
             // JSON has no infinity and no NaN.
-            Self::Number(value) if value.is_finite() => out.push_str(&fastpencil_core::tokens::number(*value)),
-            Self::Number(_) => out.push_str("null"),
+            Self::Number(value) if value.is_finite() => out.push_str(&crate::tokens::number(*value)),
+            Self::Exact(value) if value.is_finite() => _ = write!(out, "{value}"),
+            Self::Number(_) | Self::Exact(_) => out.push_str("null"),
             Self::Text(value) => string(value, out),
             Self::List(items) => {
                 out.push('[');

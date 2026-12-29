@@ -1,6 +1,6 @@
 ---
 name: fastpencil
-description: "Design in .fig files with the fastpencil CLI while the person watches it drawn live: workspaces, subagents in parallel, components and tokens that update every copy, edit and see in one call, gradients, glass, GLSL shaders, hovers and animations that play, export to React, Tailwind 4, HTML or PNG. Use when the user types /fastpencil, mentions FastPencil, OpenPencil or a .fig file, or asks to design, edit, theme, animate or export screens."
+description: "Design in .fig files with the fastpencil CLI while the person watches it drawn live: workspaces, subagents in parallel, components and tokens that update every copy, variants to compare, edit and see in one call, gradients, glass, GLSL shaders, hovers and animations that play, export to React, Tailwind 4, HTML or PNG. Use when the user types /fastpencil, mentions FastPencil, OpenPencil or a .fig file, or asks to design, edit, theme, animate or export screens."
 ---
 
 # FastPencil
@@ -9,9 +9,13 @@ description: "Design in .fig files with the fastpencil CLI while the person watc
 
 **The design is yours.** This page teaches the tool, not a style. Its examples are gray and ordinary on purpose: read them for the syntax. Color, type, layout, tone and motion come from the product, the person and your own idea of both. A look you could give to any product is a first draft.
 
-`fastpencil help` has every key and value, and wins over this page. If the command is missing, say so; do not draw by other means.
+`fastpencil help` has every key and value, and wins over this page. If the command is missing, follow the `setup` skill beside this one, or say so if there is none; do not draw by other means.
 
 ## Start
+
+First of all, once a session, run `fastpencil setup`. It answers `setup already done` or `nothing to set up`: go on, and do not mention it. If it says `no name yet`, their team has a server: ask the person which name others should see on their designs, and run `fastpencil setup "<name>"` with the answer. Never make one up.
+
+Then read `AGENTS.md` beside the `.fig`, if it is there: what the product is for, its taste, and what the person corrected before.
 
 | You were given | Do |
 | --- | --- |
@@ -46,7 +50,11 @@ A named folder of `.fig` files, reached from anywhere. One product is one file, 
 fastpencil -w shop components; fastpencil -w shop tokens; fastpencil -w shop tree -d 2
 ```
 
-`-w shop` is every file in it, `-w shop -f shop` one of them, `-f path.fig` needs no workspace. `edit` and `team` need one file. `fastpencil ws add <name> <dir>` names a folder you have. Write the flags out: zsh does not split a `$VAR`. A file nobody asked you to change: work on a `cp`.
+`-w shop` is every file in it, `-w shop -f shop` one of them, `-f path.fig` needs no workspace. `edit` and `team` need one file. `fastpencil ws add <name> <dir>` names a folder you have.
+
+`ws new` also writes `AGENTS.md` in it, for what agents learn of the project, and `.agents/skills/learn/SKILL.md`, which says what is worth a line. Follow it when a task ends.
+
+ Write the flags out: zsh does not split a `$VAR`. A file nobody asked you to change: work on a `cp`.
 
 ## Edit and see
 
@@ -93,6 +101,25 @@ python3 -I measure.py shop/shop.fig "Home"    # beside this page: give its full 
 ```
 
 Two values almost equal are an accident: make them equal, or clearly different. Keep every figure, state and name, and tell the person what you took out. How each pass is done, and what gives a default away: [craft.md](craft.md). Read it when you design or improve a screen. For one small edit, check only what it touched.
+
+## Variants
+
+When a choice is one of taste (a title, a layout, a mood), do not ask in words and do not pick alone: make 2 to 4 versions in place. The person switches between them in the window, with a click or `↑` `↓`.
+
+```bash
+fastpencil -w shop -f shop edit -o /tmp/titles.png - <<'END'
+vary "Home/Title" "Invites" title="Greeting" now="Greets" text="What are we cooking today?"
+vary "Home/Title" "Counts" note="Recommended" text="Nine orders before noon" fontSize=40
+END
+fastpencil -w shop variants                                  # each group, * on what shows
+fastpencil -w shop -f shop edit 'pick "Home/Title" "Greets"'
+```
+
+- `vary` copies the layer as it shows now, puts the copy in its place and hides the others. To change what is in a copy, `set "@1/Label"` in the same script. From then on use the ids it prints: every version has layers of the same names.
+- Make them differ in one idea each, and name them by that idea: "Shorter form", not "Option B". Recommend one at most.
+- A screen, a section or a card can have versions. A component cannot: vary a copy of it.
+- What is not shown stays out of `lint`, of what is around it, of exports and of pictures, unless you name it: `shot "Greeting: Counts"`.
+- They chose: ask before you `rm` the rest, and write why it won in `AGENTS.md`.
 
 ## Effects and motion
 
@@ -184,6 +211,10 @@ fastpencil -w shop -f shop tokens --css > tokens.css
 
 Name the screens too: what their copies vary becomes props. Effects, motion and shaders go along; the few that a page cannot do are in [effects.md](effects.md#in-code). For a project with Tailwind use `--to tailwind` and read [tailwind.md](tailwind.md). Map the code to the project's own components, then [web-performance](../web-performance/SKILL.md).
 
+## Online
+
+Optional: it needs a server of theirs, and leaves this Mac. When the person asks to publish, share, sync or work with others, or `push` speaks of a conflict: [cloud](../cloud/SKILL.md).
+
 ## When it says no
 
 | It says | Do |
@@ -202,8 +233,8 @@ Name the screens too: what their copies vary becomes props. Effects, motion and 
 | `that is a web page, not a picture` | Use the address of the picture itself |
 | `changed on disk`, a missing layer | Someone else edited: read again, send again |
 
-**Not in FastPencil:** making variants and properties, vector paths, SVG, per-side strokes, ellipsis. The stock `openpencil` CLI does most, with no agent on that file; or say so. Do not fake them.
+**Not in FastPencil:** variants and properties *of a component*, vector paths, SVG, per-side strokes, ellipsis. The stock `openpencil` CLI does most, with no agent on that file; or say so. Do not fake them.
 
 **Specialists** check the work, they do not style it: their numbers are defaults, and a deliberate choice that works wins. When the task is theirs, each in `../<name>/SKILL.md`: `better-layout`, `better-typography`, `better-colors`, `better-ui`, `better-accessibility`, `better-writing`, `make-website-responsive`. All of them as a review: [better-interface](../better-interface/SKILL.md).
 
-**Close out:** `lint`, `measure.py`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.
+**Close out:** what this task taught in `AGENTS.md`, `lint`, `measure.py`, open a last picture of every screen that changed, `done` each, then say which files changed, what you made and what is left.

@@ -1,6 +1,6 @@
 # fastpencil
 
-Design expertise for agents working on `.fig` files with FastPencil, a minimal native fork of OpenPencil with no AI inside.
+Design expertise for agents working on `.fig` files with FastPencil, a minimal native fork of OpenPencil.
 
 ```text
 request ─> fastpencil ────────┬─> fastpencil CLI ─> .fig ─> shot (verify)
@@ -12,7 +12,7 @@ request ─> fastpencil ────────┬─> fastpencil CLI ─> .fig
 
 | Group | Skills |
 | --- | --- |
-| Playbook | `fastpencil`, with its pages on craft (four passes that turn a draft into a design, and `measure.py`), effects and Tailwind 4; `component-reuse` |
+| Playbook | `fastpencil`, with its pages on craft (four passes that turn a draft into a design, and `measure.py`), effects and Tailwind 4; `component-reuse`; `cloud`, for designs online |
 | Review | `better-interface`, `interface-review`, `better-accessibility`, `better-colors`, `better-layout`, `better-typography`, `better-ui`, `better-writing` |
 | Motion | `add-stacked-animations` |
 | Design and web | `make-website-responsive`, `web-performance`, `sitemap`, `logo-design` |
@@ -22,7 +22,7 @@ Recipes for other motion are not included: they come from transitions.dev, insta
 
 ## Use
 
-`scripts/install.sh`, at the root of the repository, installs it for Claude Code and Codex with the `fastpencil` CLI it needs. `openpencil` is optional, for variants, component properties and vectors.
+`scripts/install.sh`, at the root of the repository, installs it for Claude Code and Codex with the `fastpencil` CLI it needs. `openpencil` is optional, for the variants and properties of components, and vectors.
 
 To try it in Claude Code without installing:
 

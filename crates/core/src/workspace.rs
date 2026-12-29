@@ -120,6 +120,7 @@ pub fn create(name: &str, dir: Option<&str>, from: Option<&Path>) -> Result<(Wor
         let first = made.dir.join(format!("{name}.fig"));
         start(&first, from.as_deref(), &[])?;
         files.push(first);
+        crate::project::begin(&made.dir, name)?;
     }
     Ok((made, files))
 }

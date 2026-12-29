@@ -2,17 +2,35 @@
 //! page is drawn once; here is only where each of them is by now.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
-use fastpencil_core::acts::On;
-use fastpencil_core::page::{Kind, NONE, Page};
-use fastpencil_core::rig::{self, Joint, Now, Pose};
 use kurbo::{Point, Rect, Vec2};
+
+use crate::acts::On;
+use crate::page::{Kind, NONE, Page};
+use crate::rig::{self, Joint, Now, Pose};
 
 /// The time programs have as they begin: most show little of themselves at 0.
 pub const SETTLED: f32 = 4.0;
 /// How fast what follows the pointer catches up with it, a second.
 const FOLLOWS: f64 = 14.0;
+
+/// Seconds that only go forward, from some moment before all that asks.
+#[cfg(not(target_arch = "wasm32"))]
+fn seconds() -> f64 {
+    static BEGAN: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    BEGAN.elapsed().as_secs_f64()
+}
+
+/// A browser has the clock, and gives it.
+#[cfg(target_arch = "wasm32")]
+fn seconds() -> f64 {
+    #[link(wasm_import_module = "page")]
+    unsafe extern "C" {
+        fn seconds() -> f64;
+    }
+    // SAFETY: it takes nothing and answers a number.
+    unsafe { seconds() }
+}
 
 /// A hover or a press on its way there or back.
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,7 +77,7 @@ pub struct Touch {
 }
 
 pub struct Life {
-    began: Instant,
+    began: f64,
     joints: Vec<Joint>,
     bodies: Vec<Body>,
     /// When what goes round began to.
@@ -76,7 +94,7 @@ pub struct Life {
 
 impl Default for Life {
     fn default() -> Self {
-        Self { began: Instant::now(), joints: Vec::new(), bodies: Vec::new(), turning: 0.0, ticked: 0.0, busy: false, poses: vec![Pose::REST], held: Default::default(), time: SETTLED }
+        Self { began: seconds(), joints: Vec::new(), bodies: Vec::new(), turning: 0.0, ticked: 0.0, busy: false, poses: vec![Pose::REST], held: Default::default(), time: SETTLED }
     }
 }
 
@@ -97,7 +115,7 @@ impl Life {
     }
 
     fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64()
+        seconds() - self.began
     }
 
     /// What is new comes in now, each layer when the edit that brought it draws it.

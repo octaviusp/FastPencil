@@ -2,20 +2,23 @@
 //! freeing what the system takes back anyway.
 
 mod args;
-mod json;
+mod clash;
+mod cloud;
 mod load;
 mod look;
 mod make;
 mod marked;
+mod online;
 mod see;
+mod sync;
 mod team;
 mod ui;
 
 use std::io::Write as _;
 
 use args::{Args, Command};
+use fastpencil_core::json::Json;
 use fastpencil_core::workspace;
-use json::Json;
 
 fn workspaces(args: &Args, out: &mut String) -> Result<(), String> {
     match args.rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -42,6 +45,9 @@ fn workspaces(args: &Args, out: &mut String) -> Result<(), String> {
                 args.tell(fastpencil_core::live::State::Designing, first, None, Vec::new());
             }
             out.push_str(&format!("{}  {}\n", made.name, made.dir.display()));
+            if made.dir.join(fastpencil_core::project::NOTES).exists() {
+                out.push_str("  AGENTS.md is what your agents learn of this project: say in it what the design is for\n");
+            }
             files.iter().for_each(|file| out.push_str(&format!("  fastpencil -w {} -f {}\n", made.name, file.file_stem().unwrap_or_default().to_string_lossy())));
             Ok(())
         }
@@ -85,6 +91,7 @@ fn run(args: &Args, out: &mut String) -> Result<(), String> {
         Command::Find => look::find(args, &files()?, ui, out),
         Command::Show => see::show(args, &files()?, ui, out),
         Command::Tokens => look::tokens_list(args, &files()?, ui, out),
+        Command::Variants => look::variants(args, &files()?, ui, out),
         Command::Export => make::export(args, &files()?, out),
         Command::Shot => make::shot(args, &files()?, out),
         Command::Edit => make::edit(args, &files()?, &Vec::new(), out),
@@ -97,6 +104,17 @@ fn run(args: &Args, out: &mut String) -> Result<(), String> {
         Command::Lint => see::lint(args, &files()?, ui, out),
         Command::New => make::new(args, out),
         Command::Open => make::open(args),
+        Command::Setup => sync::setup(args, out),
+        Command::Sync => sync::sync(args, out),
+        Command::Login => online::login(args, out),
+        Command::Logout => online::logout(args, out),
+        Command::Push => online::push_all(args, out),
+        Command::Pull => online::pull(args, out),
+        Command::Live => online::live(args, &files()?, out),
+        Command::Follow => online::follow(&files()?),
+        Command::Share => online::share(args, &files()?, out),
+        Command::Online => online::list(args, ui, out),
+        Command::Keys => online::keys(args, ui, out),
     }
 }
 

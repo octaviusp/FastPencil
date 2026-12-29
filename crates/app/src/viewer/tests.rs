@@ -3,6 +3,7 @@ use kurbo::Vec2;
 use open_pencil_fig::index::guid_string;
 
 use super::*;
+use crate::agent::Host;
 use crate::intake::{Item, Source};
 
 /// A copy of a fixture with a board that holds a card, a component with a button in it.
@@ -1271,6 +1272,8 @@ fn monkey(seed: u64) {
     let path = design(&format!("monkey-{seed}"));
     change(&path, "new page Other; new frame Far in Other x=-900 y=40 w=300 h=300 fill=#FF0000 hover=\"y=-4 200ms\" loop=\"rotate=360 2s linear\"");
     let mut viewer = open(&path);
+    let agent = stand_in(&format!("monkey-{seed}"), SAYS);
+    viewer.talk.stand_in = Some(agent.clone());
     let (mut painter, loader) = (crate::paint::Painter::default(), crate::paint::Loader::new(|| {}));
     let picture = picture(&format!("monkey-{seed}"), 40, 30);
     let mut said: Vec<String> = Vec::new();
@@ -1293,7 +1296,7 @@ fn monkey(seed: u64) {
                 format!("click {spot:?} {clicks}")
             }
             6..=8 => {
-                let keys = ['a', 'c', 'e', 'k', 'n', 'o', 'p', 'v', 'w', 'z', '0', '=', '-', '1', '2', '9', 'h', '/', '!', '@', 'é'];
+                let keys = ['a', 'c', 'e', 'k', 'n', 'o', 'p', 'v', 'w', 'z', '0', '=', '-', '1', '2', '9', 'h', 'l', '.', '\t', '/', '!', '@', 'é'];
                 let key = match roll(keys.len() + 6) {
                     0 | 1 => Key::Escape,
                     2 => Key::Enter,
@@ -1308,6 +1311,8 @@ fn monkey(seed: u64) {
             9 => {
                 let words = ["", "but", "zzz", "Other", "a/b", "你好", " ", "page"][roll(8)];
                 viewer.typed(words);
+                viewer.written(words, words.encode_utf16().count());
+                viewer.write_key([Key::Enter, Key::Up, Key::Escape][roll(3)], mods);
                 format!("type {words}")
             }
             10 => {
@@ -1334,14 +1339,14 @@ fn monkey(seed: u64) {
                 "a button that stays down".into()
             }
             14 => {
-                let script = ["new rect Extra in PAGE x=10 y=10 w=30 h=30", "set Board x=1900", "dup Card x=2900", "new text Say in PAGE text=Hola", "rm Board; new frame Board in PAGE x=2000 y=0 w=200 h=200"][roll(5)];
+                let script = ["new rect Extra in PAGE x=10 y=10 w=30 h=30", "set Board x=1900", "dup Card x=2900", "new text Say in PAGE text=Hola", "rm Board; new frame Board in PAGE x=2000 y=0 w=200 h=200", "vary Board Other title=Boards fill=#00FF00", "pick Board"][roll(7)];
                 let _turn = fastpencil_core::file::lock(&path).unwrap();
                 let mut design = fastpencil_core::FigFile::open(&path).unwrap();
                 let page = guid_string(design.doc.index.records[design.doc.index.pages[0]].guid);
                 match fastpencil_core::edit::run(&mut design, &script.replace("PAGE", &page)) {
                     Ok(_) => design.save(&path).unwrap(),
                     // Hands that drop and copy leave names that more than one layer has.
-                    Err(error) => assert!(error.to_string().contains(" names ") || error.to_string().contains("no layer"), "{error}"),
+                    Err(error) => assert!(error.to_string().contains(" names ") || error.to_string().contains("no layer") || error.to_string().contains("variant"), "{error}"),
                 }
                 viewer.follow();
                 format!("edit {script}")
@@ -1373,7 +1378,178 @@ fn monkey(seed: u64) {
         let out = viewer.hits.iter().find(|([x0, y0, x1, y1], action)| !matches!(action, Action::Open(_) | Action::Canvas(Some(_))) && (*x0 < -1.0 || *y0 < -1.0 || *x1 > viewer.size.0 as f32 + 1.0 || *y1 > viewer.size.1 as f32 + 1.0));
         assert!(viewer.active.is_none() || out.is_none(), "{out:?} is out of {:?}: {}", viewer.size, told());
     }
-    for left in [path, picture] {
+    for left in [path, picture, agent] {
         let _ = std::fs::remove_file(left);
     }
+}
+
+/// Follows what goes on until something holds, for ten seconds at most.
+fn wait_for(viewer: &mut Viewer, done: impl Fn(&Viewer) -> bool) {
+    let start = Instant::now();
+    while !done(viewer) {
+        assert!(start.elapsed() < Duration::from_secs(10), "it never came; {:?}", viewer.toast);
+        viewer.follow();
+        viewer.animate();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// What the file says of its variants, as `Tone=Loud`.
+fn told(path: &Path) -> Vec<String> {
+    let file = fastpencil_core::FigFile::open(path).unwrap();
+    let page = fastpencil_core::page::build(&file, &fastpencil_core::page::variables(&file), 0).unwrap();
+    fastpencil_core::variants::groups(&page).iter().map(|group| format!("{}={}", group.title, group.now().option)).collect()
+}
+
+#[test]
+fn a_variant_is_picked_by_hand_and_taken_back() {
+    let path = design("variants");
+    change(&path, "vary Board Wide title=Board w=700; vary Board Tall h=500; vary Board Small w=300");
+    let mut viewer = open(&path);
+    assert!(viewer.optional() && viewer.clear().x0 > 200.0);
+    assert_eq!(viewer.options.groups[0].choices.len(), 4);
+    let shows = |viewer: &Viewer| viewer.options.groups[0].now().option.clone();
+    assert_eq!(shows(&viewer), "Small");
+    viewer.act(Action::Variant(0, 0));
+    assert_eq!(viewer.option_shown(0), 0, "it is told at once");
+    wait_for(&mut viewer, |viewer| shows(viewer) == "Now");
+    assert_eq!(told(&path), ["Board=Now"]);
+    // Pressed faster than files are written, the last one stays.
+    (0..6).for_each(|_| _ = viewer.key(Key::Down, Mods::default()));
+    assert_eq!(viewer.option_shown(0), 2);
+    wait_for(&mut viewer, |viewer| shows(viewer) == "Tall");
+    assert_eq!(told(&path), ["Board=Tall"]);
+    viewer.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
+    wait_for(&mut viewer, |viewer| shows(viewer) != "Tall");
+    viewer.key(Key::Char('v'), Mods::default());
+    assert!(!viewer.optional() && !viewer.key(Key::Down, Mods::default()));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_variant_that_is_gone_changes_nothing() {
+    let (path, mut viewer) = {
+        let path = design("variant-gone");
+        change(&path, "vary Board Wide title=Board w=700");
+        (path.clone(), open(&path))
+    };
+    let mut file = fastpencil_core::FigFile::open(&path).unwrap();
+    let wide = viewer.options.groups[0].choices[0].guid;
+    fastpencil_core::edit::run(&mut file, &format!("rm {}", guid_string(wide))).unwrap();
+    file.save(&path).unwrap();
+    viewer.act(Action::Variant(0, 0));
+    wait_for(&mut viewer, |viewer| viewer.wrong);
+    wait_for(&mut viewer, |viewer| viewer.options.groups.is_empty());
+    assert!(!viewer.optional());
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A program that stands in for an agent: a shell script that has the message in `$words`.
+fn stand_in(name: &str, does: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let to = std::env::temp_dir().join(format!("fastpencil-agent-{}-{name}", std::process::id()));
+    std::fs::write(&to, format!("#!/bin/sh\nwords=$(cat)\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}}'\n{does}\n")).unwrap();
+    std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    to
+}
+
+const SAYS: &str = r#"echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}'; echo '{"type":"result","subtype":"success"}'"#;
+
+/// What was said, a letter for each kind.
+fn said(viewer: &Viewer) -> String {
+    use crate::agent::chat::What;
+    let one = |what: &What| match what {
+        What::You(_) => 'y',
+        What::Agent(_) => 'a',
+        What::Work(_) => 'w',
+        What::Trouble(_) => 't',
+    };
+    viewer.chat().unwrap().entries.iter().map(|entry| one(&entry.what)).collect()
+}
+
+fn ask(viewer: &mut Viewer, words: &str) {
+    viewer.written(words, words.len());
+    assert!(viewer.write_key(Key::Enter, Mods::default()));
+}
+
+#[test]
+fn an_agent_hears_what_is_on_screen_and_answers() {
+    let path = design("talk");
+    let heard = path.with_extension("heard");
+    let agent = stand_in("talk", &format!("printf '%s|' \"$PWD\" \"$FASTPENCIL_AS\" \"$*\" \"$words\" >> '{}'\n{SAYS}", heard.display()));
+    let mut viewer = open(&path);
+    viewer.talk.stand_in = Some(agent.clone());
+    let wide = viewer.view().width();
+    viewer.act(Action::Talk(Say::Host(Host::Claude)));
+    assert!(viewer.talks() && viewer.talk.typing && viewer.view().width() < wide);
+    viewer.set_camera(Camera { x: 300.0 - 2000.0, y: 100.0, zoom: 1.0 });
+    click(&mut viewer, CARD, 1);
+    assert!(!viewer.talk.typing, "a click on the canvas takes the keys back");
+    ask(&mut viewer, "  make it calm ");
+    wait_for(&mut viewer, |viewer| !viewer.talk.works());
+    assert_eq!(said(&viewer), "ya");
+    ask(&mut viewer, "more");
+    ask(&mut viewer, "and this");
+    ask(&mut viewer, "and that");
+    assert!(viewer.chat().unwrap().queued.as_deref() == Some("and this\nand that"));
+    wait_for(&mut viewer, |viewer| !viewer.talk.works());
+    assert_eq!(said(&viewer), "yayaya");
+    let heard = std::fs::read_to_string(&heard).unwrap();
+    let folder = path.parent().unwrap().canonicalize().unwrap();
+    assert!(heard.starts_with(&format!("{}|Claude Code|-p", folder.display())), "{heard}");
+    assert!(heard.contains("Picked by the person: \"Mine\"") && heard.contains("make it calm") && heard.matches("--resume s1").count() == 2);
+    assert_eq!(heard.matches("beside the canvas").count(), 1, "what it knows is told once");
+    // Nothing is made in a folder that is no workspace.
+    assert!(!folder.join(".agents").exists());
+    viewer.act(Action::Talk(Say::Host(Host::Claude)));
+    assert!(!viewer.talks() && viewer.view().width() == wide);
+    std::fs::remove_file(path.with_extension("heard")).unwrap();
+    [path, agent].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
+}
+
+#[test]
+fn an_agent_is_stopped_with_all_it_started() {
+    let path = design("stop");
+    let mark = path.with_extension("pid");
+    let agent = stand_in("stop", &format!("trap '' TERM\nsleep 60 & echo $! > '{}'; wait; sleep 60", mark.display()));
+    let mut viewer = open(&path);
+    viewer.talk.stand_in = Some(agent.clone());
+    viewer.act(Action::Talk(Say::Host(Host::Codex)));
+    ask(&mut viewer, "go");
+    wait_for(&mut viewer, |_| std::fs::read_to_string(&mark).is_ok_and(|pid| pid.ends_with('\n')));
+    let pid = std::fs::read_to_string(&mark).unwrap().trim().to_owned();
+    viewer.key(Key::Char('.'), Mods { command: true, ..Mods::default() });
+    wait_for(&mut viewer, |viewer| !viewer.talk.works());
+    assert_eq!(said(&viewer), "yt");
+    let alive = std::process::Command::new("/bin/kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+    assert!(!alive, "what it started goes on");
+    [path, agent, mark].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
+}
+
+#[test]
+fn an_agent_that_fails_says_why_and_can_be_asked_again() {
+    let path = design("fails");
+    let mut viewer = open(&path);
+    viewer.talk.stand_in = Some(std::env::temp_dir().join("fastpencil-no-such-agent"));
+    viewer.act(Action::Talk(Say::Host(Host::Claude)));
+    ask(&mut viewer, "go");
+    assert_eq!(said(&viewer), "yt");
+    let agent = stand_in("fails", "sleep 20 & echo 'Invalid API key' >&2; exit 1");
+    viewer.talk.stand_in = Some(agent.clone());
+    viewer.act(Action::Talk(Say::Again));
+    wait_for(&mut viewer, |viewer| !viewer.talk.works());
+    assert_eq!(said(&viewer), "ytyt");
+    // Another design has a desk of its own, and closing the last conversation puts the panel away.
+    let other = design("fails-other");
+    viewer.open(&other);
+    assert!(viewer.chat().is_none() && viewer.talks());
+    viewer.act(Action::Talk(Say::Host(Host::Codex)));
+    viewer.act(Action::Talk(Say::Another));
+    assert_eq!(viewer.desk().unwrap().chats.len(), 2);
+    viewer.act(Action::Talk(Say::Close(0)));
+    viewer.act(Action::Talk(Say::Close(0)));
+    assert!(!viewer.talks() && viewer.chat().is_none());
+    viewer.act(Action::Tab(0));
+    assert_eq!(viewer.chat().unwrap().entries.len(), 4);
+    [path, other, agent].into_iter().for_each(|file| std::fs::remove_file(file).unwrap());
 }

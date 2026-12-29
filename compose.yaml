@@ -1,0 +1,26 @@
+services:
+  fastpencil:
+    build: .
+    restart: unless-stopped
+    environment:
+      # The address people open. Behind a proxy that adds X-Forwarded-For, keep FASTPENCIL_PROXY=1.
+      FASTPENCIL_URL: ${FASTPENCIL_URL:?the address people open, such as https://design.example.com}
+      # At least 32 characters, as `openssl rand -hex 32` gives. An open server starts without one.
+      FASTPENCIL_ADMIN_KEY: ${FASTPENCIL_ADMIN_KEY:-}
+      # 1: whoever reaches the address may edit, with no key. Only behind a VPN or the like.
+      FASTPENCIL_OPEN: ${FASTPENCIL_OPEN:-}
+      FASTPENCIL_PROXY: ${FASTPENCIL_PROXY:-1}
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - data:/data
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+volumes:
+  data:

@@ -8,6 +8,7 @@ use super::find::Layer;
 use super::values::alias;
 use super::Run;
 use crate::acts::KEPT;
+use crate::variants::KEY;
 use crate::edit::{Fields, Target, encoded, field, list_of};
 use crate::kiwi::{Val, varuint};
 use crate::page::PLUGIN;
@@ -102,7 +103,7 @@ impl Run<'_, '_> {
             items.iter().filter_map(read).collect()
         };
         let mut ours: Vec<(&'static str, String)> = if saved.iter().any(is_ours) || !self.shows_another(layer) {
-            KEPT.iter().filter_map(|key| Some((*key, saved.iter().find(|data| is_ours(data) && data.key.as_deref() == Some(key))?.value.clone()?))).collect()
+            KEPT.iter().chain(&[KEY]).filter_map(|key| Some((*key, saved.iter().find(|data| is_ours(data) && data.key.as_deref() == Some(key))?.value.clone()?))).collect()
         } else {
             // It shows its component's until it has its own, and then only those.
             let shown = self.shown(target)?.map(|node| node.said.clone()).unwrap_or_default();

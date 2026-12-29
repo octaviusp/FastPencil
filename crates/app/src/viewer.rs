@@ -15,19 +15,24 @@ use kurbo::{Point, Rect};
 use crate::crew::{self, Agent, Plan};
 use crate::doc::{Doc, Read, bounds};
 use crate::carry::Carry;
-use crate::life::Touch;
+use fastpencil_core::life::Touch;
 use crate::gpu::{Camera, Gpu};
 use crate::hero::{self, Drift};
 use crate::home::{self, Project};
 use crate::intake::{self, Intake};
 use crate::palette::{Palette, Scope};
+use crate::online::{Errand, Online};
 use crate::reader::{Done, Reader};
 use crate::shot::{self, Sheet};
 use crate::thumbs::{Album, Card};
 use crate::ui::Box4;
 
 mod hands;
+mod options;
+mod talk;
 pub use hands::Light;
+pub use options::Options;
+pub use talk::{Say, Talk};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -66,6 +71,10 @@ pub enum Action {
     /// Goes along with the work, or stops to.
     Follow,
     SelectAll,
+    /// Sends the design online, and copies its address.
+    Push,
+    /// Copies a link to look at the design with no key.
+    Share,
     /// Asks for a folder and saves a picture of each layer picked.
     Export,
     /// Puts what the clipboard holds on the canvas.
@@ -80,6 +89,11 @@ pub enum Action {
     /// Shows what is highlighted.
     Highlighted,
     ClearHighlights,
+    /// Shows the list of variants, or puts it away.
+    Variants,
+    /// Shows a version of a group of them.
+    Variant(usize, usize),
+    Talk(Say),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +185,10 @@ pub struct Viewer {
     told: Vec<Event>,
     /// Reads what changed off the main thread; without one it is read in place.
     pub reader: Option<Reader>,
+    /// How the designs stand online; without it nothing goes there.
+    pub online: Option<Online>,
+    /// The list of designs that are online, watched for changes.
+    pub links: Option<PathBuf>,
     pub crew: Vec<Agent>,
     /// The person asked the system for less motion.
     pub calm: bool,
@@ -218,6 +236,10 @@ pub struct Viewer {
     close_up: bool,
     /// Since when there is work on another page than the one shown, and whether it goes on.
     pub away: Option<(Instant, bool)>,
+    pub options: Options,
+    /// The agents beside the canvas.
+    pub talk: Talk,
+    stepped: Instant,
 }
 
 /// How long the way out of a board that plays stays told.
@@ -273,6 +295,8 @@ impl Viewer {
             tail: None,
             told: Vec::new(),
             reader: None,
+            online: None,
+            links: None,
             crew: Vec::new(),
             calm: false,
             along: true,
@@ -301,6 +325,9 @@ impl Viewer {
             drift: Drift::default(),
             close_up: false,
             away: None,
+            options: Options::default(),
+            talk: Talk::default(),
+            stepped: Instant::now(),
         }
     }
 
@@ -336,7 +363,8 @@ impl Viewer {
     pub fn view(&self) -> Rect {
         // A board that plays has all of the window.
         let top = if self.playing.is_some() { 0.0 } else { BAR };
-        Rect::new(0.0, top, self.size.0.max(1.0), self.size.1.max(BAR + 1.0))
+        let beside = if self.talks() { self.panel_width() } else { 0.0 };
+        Rect::new(0.0, top, (self.size.0 - beside).max(1.0), self.size.1.max(BAR + 1.0))
     }
 
     pub fn camera(&self) -> Camera {
@@ -366,10 +394,11 @@ impl Viewer {
         Rect::from_points(at(rect.x0, rect.y0), at(rect.x1, rect.y1))
     }
 
-    /// The view without what the bar at the bottom covers.
+    /// The view without what the bar at the bottom and the list of variants cover.
     fn clear(&self) -> Rect {
         let view = self.view();
-        Rect { y1: (view.y1 - 44.0).max(view.y0 + 1.0), ..view }
+        let left = if self.optional() && view.width() > 640.0 { crate::variants::WIDE } else { 0.0 };
+        Rect { x0: view.x0 + left, y1: (view.y1 - 44.0).max(view.y0 + 1.0), ..view }
     }
 
     fn fitted(&self, rect: Rect, most: f64) -> Camera {
@@ -380,6 +409,13 @@ impl Viewer {
         let zoom = across.min(down).clamp(0.02, most);
         let center = view.center().to_vec2() - rect.center().to_vec2() * zoom;
         Camera { x: center.x, y: center.y, zoom }
+    }
+
+    /// The room for the page changed: whoever sees all of it goes on to.
+    fn refit(&mut self) {
+        if let Some(whole) = self.doc().filter(|doc| self.along && doc.cameras[doc.at].is_some()).and_then(Doc::whole) {
+            self.glide_to(self.fitted(whole, 1.0));
+        }
     }
 
     fn glide_to(&mut self, camera: Camera) {
@@ -438,9 +474,12 @@ impl Viewer {
                 self.glide_in(self.fitted(whole, 1.0), FOLLOW);
             }
         }
+        let step = std::mem::replace(&mut self.stepped, Instant::now()).elapsed().as_secs_f32().min(0.1);
+        let talks = self.talk_moves(step);
         let alive = self.live();
         let drifts = self.drifts();
-        let working = alive || drifts || self.told_how() || self.coming() || self.lit() || self.glows() || carried;
+        let picks = !self.calm && self.option_age() < 0.4;
+        let working = talks || picks || alive || drifts || self.told_how() || self.coming() || self.lit() || self.glows() || carried;
         self.stale |= working;
         self.glide.is_some() || working
     }
@@ -597,14 +636,16 @@ impl Viewer {
     pub fn watched(&self) -> impl Iterator<Item = &PathBuf> {
         let home = self.active.is_none();
         let cards = self.cards.iter().filter(move |_| home).map(|card| &card.wanted.path);
-        self.docs.iter().map(|doc| &doc.path).chain(cards).chain(&self.list).chain(self.projects.iter().filter(move |_| home).map(|project| &project.dir))
+        self.docs.iter().map(|doc| &doc.path).chain(cards).chain(&self.list).chain(&self.links).chain(self.projects.iter().filter(move |_| home).map(|project| &project.dir))
     }
 
     /// When the toast or an agent on screen should go, for a window that otherwise sleeps.
     pub fn wake(&self) -> Option<Duration> {
         let toast = self.toast.as_ref().map(|(_, since)| self.stays().saturating_sub(since.elapsed()));
         let agents = self.crew.iter().map(|agent| agent.wake(crew::handed(&self.crew, agent)));
-        agents.chain(toast).min().map(|left| left + Duration::from_millis(10))
+        let slides = self.talk.turned.map(|turned| Duration::from_secs_f32(talk::SLIDES).saturating_sub(turned.elapsed()));
+        let ticks = self.talk.works().then(|| Duration::from_secs(1).saturating_sub(self.talk.ticked.elapsed()));
+        agents.chain(toast).chain(slides).chain(ticks).min().map(|left| left + Duration::from_millis(10))
     }
 
     pub fn resized(&mut self, width: f64, height: f64, scale: f64) {
@@ -661,6 +702,8 @@ impl Viewer {
     fn show_tab(&mut self, at: usize) {
         self.quit();
         self.active = Some(at);
+        self.sit();
+        self.sort_options();
         self.along = true;
         self.glide = None;
         self.hover = None;
@@ -802,6 +845,8 @@ impl Viewer {
                 }
             }
             Action::Export if self.doc().is_some_and(|doc| !doc.selection.is_empty()) => self.ask_folder = true,
+            Action::Push => self.errand(Errand::Push),
+            Action::Share => self.errand(Errand::Share),
             Action::Paste => self.ask_paste = true,
             Action::Undo => self.undo(),
             Action::Play => self.play(),
@@ -809,6 +854,9 @@ impl Viewer {
             Action::Highlight => self.highlight(),
             Action::Highlighted => self.meet_lights(),
             Action::ClearHighlights => self.darken(),
+            Action::Variants => self.show_options(),
+            Action::Variant(group, choice) => self.pick_option(group, choice),
+            Action::Talk(say) => self.say_so(say),
             Action::Export => self.say("Click a screen first; ⇧ click or drag a box for several"),
             Action::Agent(at) => self.meet(at),
             Action::Follow => {
@@ -834,6 +882,38 @@ impl Viewer {
         }
     }
 
+    fn errand(&mut self, errand: Errand) {
+        if let (Some(online), Some(at)) = (&mut self.online, self.active) {
+            online.send(&self.docs[at].path, errand);
+        }
+    }
+
+    /// Hears how the designs stand online, and what came of the errands there.
+    fn stand(&mut self) {
+        let Some(online) = &mut self.online else { return };
+        let (changed, back) = online.look(self.docs.iter().map(|doc| &doc.path));
+        if changed {
+            self.refresh();
+        }
+        for back in back {
+            match (back.said, back.errand) {
+                (Err(error), _) => self.fail(error.lines().next().unwrap_or("It could not be sent: try again").to_owned()),
+                (Ok(_), Errand::Quiet) => {}
+                (Ok(address), errand) => {
+                    self.clip = Some(Clip::Text(address));
+                    self.say(if errand == Errand::Share { "Link copied: anyone who has it can look" } else { "Online. Its address is copied" });
+                }
+            }
+        }
+    }
+
+    /// Sends what the person changed here in a design that is live.
+    pub fn changed_here(&mut self, path: &Path) {
+        if let Some(online) = self.online.as_mut().filter(|online| online.link(path).is_some_and(|link| link.live)) {
+            online.send(path, Errand::Quiet);
+        }
+    }
+
     fn close(&mut self, at: usize) {
         self.closed.push(self.docs.remove(at).path);
         self.hover = None;
@@ -846,6 +926,8 @@ impl Viewer {
             Some(active) if active > at || active == self.docs.len() => Some(active - 1),
             active => active,
         };
+        self.sit();
+        self.sort_options();
         self.first_view();
     }
 
@@ -857,6 +939,7 @@ impl Viewer {
         if let Err(error) = self.docs[at].show_page(page, &self.gpu) {
             self.fail(error.to_string());
         }
+        self.sort_options();
         self.relight();
         self.place();
     }
@@ -983,6 +1066,8 @@ impl Viewer {
     /// Takes in what other programs wrote. What was picked and in view stays so.
     pub fn follow(&mut self) {
         self.receive();
+        self.listen();
+        self.stand();
         self.reread();
         let mut events = self.tail.as_mut().map(Tail::news).unwrap_or_default();
         // What was told before the window opened counts for who is where, while it is recent.
@@ -1109,6 +1194,8 @@ impl Viewer {
             self.quit();
         }
         if active {
+            self.sort_options();
+            self.option_landed();
             self.relight();
         }
         if active && self.along && !told.is_empty() {
@@ -1405,6 +1492,9 @@ impl Viewer {
         if self.palette.is_some() {
             return;
         }
+        if self.over_panel(self.mouse.0, self.mouse.1) {
+            return self.talk_wheel(dy);
+        }
         if self.active.is_none() {
             self.scroll = (self.scroll - dy).max(0.0);
             return self.refresh();
@@ -1419,7 +1509,7 @@ impl Viewer {
     }
 
     pub fn pinch(&mut self, factor: f64) {
-        if self.palette.is_some() || self.active.is_none() {
+        if self.palette.is_some() || self.active.is_none() || self.over_panel(self.mouse.0, self.mouse.1) {
             return;
         }
         self.glide = None;
@@ -1431,6 +1521,8 @@ impl Viewer {
     pub fn mouse_down(&mut self, x: f64, y: f64, clicks: isize, mods: Mods) {
         self.mouse = (x, y);
         self.glide = None;
+        // What is written stays there; the keys come back to the canvas.
+        self.talk.typing &= self.over_panel(x, y);
         let over = |hits: &[(Box4, Action)]| hit(hits, (x, y)).map(|at| hits[at].1.clone());
         // The search covers the page, so nothing on the page answers while it is open.
         let marks = if self.palette.is_none() { over(&self.mark_hits) } else { None };
@@ -1576,6 +1668,17 @@ impl Viewer {
         }
         let action = match (key, mods.command) {
             (Key::Char('p' | 'P'), false) => Action::Play,
+            (Key::Char('v' | 'V'), false) => Action::Variants,
+            (Key::Up | Key::Down, false) if self.optional() => {
+                self.step_option(if key == Key::Down { 1 } else { -1 });
+                self.refresh();
+                return true;
+            }
+            (Key::Char('\t'), false) if self.optional() => {
+                self.next_group();
+                self.refresh();
+                return true;
+            }
             (Key::Escape, _) if self.playing.is_some() => Action::Rest,
             (Key::Char(letter), true) => match letter.to_ascii_lowercase() {
                 'c' if mods.shift => Action::CopyReference,
@@ -1585,6 +1688,13 @@ impl Viewer {
                 'e' => Action::Export,
                 'k' | 'p' | 'f' => Action::Find(Scope::All),
                 'o' => Action::Ask,
+                'l' if self.active.is_some() => {
+                    self.quit();
+                    self.talk_key();
+                    self.refresh();
+                    return true;
+                }
+                '.' if self.talks() => Action::Talk(Say::Stop),
                 'v' => Action::Paste,
                 'z' if !mods.shift => Action::Undo,
                 'n' => Action::Canvas(None),
